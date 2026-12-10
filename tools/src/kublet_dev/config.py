@@ -76,9 +76,10 @@ def find_pio() -> str:
     pio = shutil.which("pio")
     if pio:
         return pio
-    pio_venv = Path.home() / ".platformio" / "penv" / "bin" / "pio"
-    if pio_venv.exists():
-        return str(pio_venv)
+    penv = Path.home() / ".platformio" / "penv"
+    for pio_venv in (penv / "bin" / "pio", penv / "Scripts" / "pio.exe"):
+        if pio_venv.exists():
+            return str(pio_venv)
     print("Error: PlatformIO CLI (pio) not found.")
     print(
         "  Install it via: https://docs.platformio.org/en/latest/core/installation.html"
@@ -133,19 +134,36 @@ def resolve_app_dir(app_name: str | None, apps_dir: Path | None = None) -> Path:
 
 
 def get_local_ip() -> str | None:
-    """Get this computer's local IP address."""
+    """Get this computer's local IP address.
+
+    A UDP socket "connected" to a public address picks the interface the OS
+    would route through, without sending a packet. This works on macOS,
+    Linux and Windows, unlike `ipconfig getifaddr en0`.
+    """
+    import socket
+
     try:
-        result = subprocess.run(
-            ["ipconfig", "getifaddr", "en0"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        ip = result.stdout.strip()
-        if ip:
-            return ip
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 80))
+            ip = s.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                return ip
+    except OSError:
         pass
+
+    if sys.platform == "darwin":
+        try:
+            result = subprocess.run(
+                ["ipconfig", "getifaddr", "en0"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            ip = result.stdout.strip()
+            if ip:
+                return ip
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            pass
     return None
 
 

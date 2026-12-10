@@ -29,6 +29,22 @@ class OTAServer {
 
     void connectWiFi();
 
+    // Like connectWiFi(), but gives up after timeoutMs and returns false, so
+    // an app can fall back to a setup hotspot instead of hanging forever.
+    // Also returns false straight away when no SSID is stored.
+    bool connectWiFi(uint32_t timeoutMs);
+
+    // mDNS and DHCP name, e.g. "kublet-office" -> http://kublet-office.local.
+    // Call before connectWiFi() and run(). Defaults to "esp32".
+    void setHostname(const char* hostname);
+    const char* hostname();
+
+    // The port-80 server behind /update, /config and /gif. Apps can add their
+    // own routes. Routes registered before run() win over the library's,
+    // because WebServer uses the first handler that matches (this is how an
+    // app replaces the plain-text health check at "/").
+    WebServer& web();
+
     // A pushed GIF waits here until the app collects it. The app owns the
     // playback, because only the app knows how to restore its own screen.
     bool gifReady();

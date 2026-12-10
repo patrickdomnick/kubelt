@@ -11,6 +11,14 @@ __pycache__/
 tools/.env
 tools/.devices.yml
 
+# Full-flash dumps from `tools/dev backup`: per-device, keep them out of git
+backups/
+
+# USB-serial driver downloads (Windows)
+drivers/
+CP210x_*.zip
+VCP_*.zip
+
 tools/nvs_wifi.bin
 tools/nvs_wifi.csv
 

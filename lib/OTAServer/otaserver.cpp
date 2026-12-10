@@ -17,18 +17,31 @@ static uint32_t _gifDurationMs = 12000;
 static bool _gifReady = false;
 static bool _gifOverflow = false;
 
+/* mDNS / DHCP hostname, see setHostname() */
+static String _hostname = "esp32";
+
+void OTAServer::setHostname(const char* hostname) {
+  if (hostname && *hostname) {
+    _hostname = hostname;
+  }
+}
+
+const char* OTAServer::hostname() { return _hostname.c_str(); }
+
+WebServer& OTAServer::web() { return server; }
+
 /***************************************************************************************
 ** Function name:           init
 ** Description:             Initialize OTA server and endpoint
 ***************************************************************************************/
 void OTAServer::init() {
-if (!MDNS.begin("esp32")) { //http://esp32.local
+  /* A failed mDNS start is not fatal: the device still serves on its IP */
+  if (MDNS.begin(_hostname.c_str())) {
+    MDNS.addService("http", "tcp", 80);
+    Serial.printf("mDNS responder started: http://%s.local\n", _hostname.c_str());
+  } else {
     Serial.println("Error setting up MDNS responder!");
-    while (1) {
-      delay(1000);
-    }
   }
-  Serial.println("mDNS responder started");
 
   /* health check endpoint for deploy tool verification */
   server.on("/", HTTP_GET, []() {
@@ -264,6 +277,7 @@ void OTAServer::connectWiFi() {
   std::string pw = pref.getString("pw").c_str();
   pref.end();
   WiFi.mode(WIFI_STA);
+  WiFi.setHostname(_hostname.c_str());
   WiFi.begin(ssid.c_str(), pw.c_str());
   Serial.print("Connected to ");
   Serial.println(ssid.c_str());
@@ -272,4 +286,35 @@ void OTAServer::connectWiFi() {
     Serial.print(".");
   }
   Serial.println(WiFi.localIP());
+}
+
+bool OTAServer::connectWiFi(uint32_t timeoutMs) {
+  pref.begin("core", true);
+  String ssid = pref.getString("ssid", "");
+  String pw = pref.getString("pw", "");
+  pref.end();
+
+  if (ssid.length() == 0) {
+    Serial.println("WiFi: no SSID stored");
+    return false;
+  }
+
+  WiFi.mode(WIFI_STA);
+  WiFi.setHostname(_hostname.c_str());
+  WiFi.begin(ssid.c_str(), pw.c_str());
+  Serial.printf("WiFi: connecting to %s", ssid.c_str());
+
+  unsigned long started = millis();
+  while (WiFi.status() != WL_CONNECTED) {
+    if (millis() - started > timeoutMs) {
+      Serial.println(" timed out");
+      WiFi.disconnect(true);
+      return false;
+    }
+    delay(250);
+    Serial.print(".");
+  }
+  Serial.print(" connected, IP ");
+  Serial.println(WiFi.localIP());
+  return true;
 }

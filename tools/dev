@@ -6,6 +6,12 @@
 import sys
 from pathlib import Path
 
+# The tool prints emoji status markers. A Windows console with a legacy code
+# page would raise UnicodeEncodeError on them, so write UTF-8 everywhere.
+for stream in (sys.stdout, sys.stderr):
+    if hasattr(stream, "reconfigure"):
+        stream.reconfigure(encoding="utf-8", errors="replace")
+
 sys.path.insert(0, str(Path(__file__).parent / "src"))
 from kublet_dev.cli import main
 

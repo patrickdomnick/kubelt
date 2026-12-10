@@ -1,7 +1,7 @@
 {
   "name": "OTAServer",
-  "version": "1.2.0",
-  "description": "OTA update server for ESP32 with deferred restart safety net and WiFi config endpoint",
+  "version": "1.3.0",
+  "description": "OTA update server for ESP32 with deferred restart safety net, WiFi config endpoint, hostname and WiFi timeout",
   "frameworks": "arduino",
   "platforms": "espressif32"
 }

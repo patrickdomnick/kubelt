@@ -18,6 +18,8 @@ CLI tools for building, flashing, deploying, and emulating Kublet ESP32 apps.
 | `build <app>` | Build/compile firmware for an app |
 | `deploy <app>` | Build and OTA-deploy to a device |
 | `config <device> [key=value...]` | Read or write device app config over WiFi |
+| `sync <source> [targets...]` | Copy kubelt screens/settings to other cubes (names kept; `--save`, `--dry-run`) |
+| `backup [--name N]` | Dump the full 4 MB flash over USB |
 | `init <app>` | Flash dev firmware with WiFi credentials via USB |
 | `logs` | Stream serial logs from the Kublet via USB |
 | `devices` | List registered devices |

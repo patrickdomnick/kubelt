@@ -19,17 +19,41 @@ from kublet_dev.config import (
 )
 
 
-def detect_serial_port() -> str:
-    """Auto-detect the Kublet's USB serial port on macOS."""
-    dev = Path("/dev")
-    for pattern in ["cu.usbserial-*", "cu.SLAB_USBtoUART*", "cu.wchusbserial*"]:
-        ports = sorted(dev.glob(pattern))
-        if ports:
-            return str(ports[0])
+# USB-serial bridges seen on Kublets: Silicon Labs CP210x, with WCH CH340 as
+# a fallback for clones and hand-wired boards.
+USB_SERIAL_IDS = {(0x10C4, 0xEA60), (0x1A86, 0x7523), (0x1A86, 0x55D4)}
 
+
+def detect_serial_port() -> str:
+    """Auto-detect the Kublet's USB serial port (macOS, Linux and Windows)."""
+    try:
+        from serial.tools import list_ports
+
+        matches = sorted(
+            p.device
+            for p in list_ports.comports()
+            if (p.vid, p.pid) in USB_SERIAL_IDS
+        )
+        # macOS lists both tty.* and cu.*; cu.* is the one to open.
+        cu = [m for m in matches if "/cu." in m]
+        if cu or matches:
+            return (cu or matches)[0]
+    except ImportError:
+        pass
+
+    dev = Path("/dev")
+    if dev.exists():
+        for pattern in ["cu.usbserial-*", "cu.SLAB_USBtoUART*", "cu.wchusbserial*"]:
+            ports = sorted(dev.glob(pattern))
+            if ports:
+                return str(ports[0])
+
+    example = "COM5" if sys.platform == "win32" else "/dev/cu.usbserial-0001"
     print("Error: No USB serial port detected.")
-    print("  Is the Kublet connected via USB?")
-    print("  You can specify a port manually with: -p /dev/cu.usbserial-0001")
+    print("  Is the Kublet connected with a Mini-USB *data* cable?")
+    if sys.platform == "win32":
+        print("  Check Device Manager > Ports (COM & LPT) for 'Silicon Labs CP210x'.")
+    print(f"  You can specify a port manually with: -p {example}")
     sys.exit(1)
 
 
@@ -109,14 +133,19 @@ def generate_nvs(ssid: str, pw: str, app_config: dict[str, str] | None = None) -
     NVS_CSV.write_text(buf.getvalue())
     print(f"  ✓ Wrote {NVS_CSV.relative_to(REPO_ROOT)}")
 
-    nvs_gen = find_nvs_gen()
+    # Prefer the esp-idf-nvs-partition-gen package that tools/dev declares as a
+    # dependency. Arduino-only PlatformIO installs have no framework-espidf,
+    # so the script search below is just a fallback.
+    try:
+        import esp_idf_nvs_partition_gen  # noqa: F401
+
+        nvs_cmd = [sys.executable, "-m", "esp_idf_nvs_partition_gen"]
+    except ImportError:
+        nvs_cmd = ["uv", "run", "python", find_nvs_gen()]
 
     result = subprocess.run(
         [
-            "uv",
-            "run",
-            "python",
-            nvs_gen,
+            *nvs_cmd,
             "generate",
             str(NVS_CSV),
             str(NVS_BIN),
@@ -159,6 +188,46 @@ def blank_region(port: str, offset: str, size: int, label: str) -> None:
         tmp_path.unlink(missing_ok=True)
 
 
+FLASH_SIZE = 0x400000  # 4 MB
+BACKUP_DIR = REPO_ROOT / "backups"
+
+
+def backup_flash(port: str, name: str) -> Path:
+    """Dump the entire flash chip to backups/<name>-<timestamp>.bin.
+
+    The Kublet has flash encryption enabled, so the dump is ciphertext. It is
+    still a complete restore point for the cube it came from: writing it back
+    to the same chip (same eFuse key) gives the factory state again.
+    """
+    import re
+    import time
+
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-") or "kublet"
+    BACKUP_DIR.mkdir(exist_ok=True)
+    out = BACKUP_DIR / f"{safe}-{time.strftime('%Y%m%d-%H%M%S')}.bin"
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "esptool",
+        "-p",
+        port,
+        "-b",
+        BAUD,
+        "--chip",
+        "esp32",
+        "read_flash",
+        "0x0",
+        hex(FLASH_SIZE),
+        str(out),
+    ]
+    result = subprocess.run(cmd, cwd=REPO_ROOT)
+    if result.returncode != 0 or not out.exists() or out.stat().st_size != FLASH_SIZE:
+        out.unlink(missing_ok=True)
+        raise RuntimeError(f"read_flash failed (exit code {result.returncode})")
+    return out
+
+
 def flash(port: str, flash_items: list[tuple[str, Path]], label: str) -> None:
     """Flash one or more offset/file pairs using esptool.py."""
     print(f"\n⚡ Flashing {label} to {port}...")
@@ -170,10 +239,13 @@ def flash(port: str, flash_items: list[tuple[str, Path]], label: str) -> None:
         size_kb = path.stat().st_size / 1024
         print(f"  {offset}: {path.name} ({size_kb:.1f} KB)")
 
+    # Run esptool from the interpreter that runs this tool: tools/dev declares
+    # it as a dependency, and `-m esptool` works on every OS (the console
+    # script is esptool.py on Unix but esptool.py.exe on Windows).
     cmd = [
-        "uv",
-        "run",
-        "esptool.py",
+        sys.executable,
+        "-m",
+        "esptool",
         "-p",
         port,
         "-b",

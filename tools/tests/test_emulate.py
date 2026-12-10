@@ -17,6 +17,10 @@ EMU_DIR = REPO_ROOT / "tools" / "src" / "emulate"
 # Apps with known build issues (pre-existing, not regressions)
 KNOWN_BROKEN = {"icinga"}
 
+# Apps that use ESP32 APIs the emulator mocks do not cover (softAP, captive
+# DNS, multi-route WebServer). They are built with PlatformIO only.
+HARDWARE_ONLY = {"kubelt"}
+
 
 def _discover_apps():
     """Find all apps that have a main.cpp."""
@@ -27,7 +31,7 @@ def _discover_apps():
 
 
 ALL_APPS = _discover_apps()
-BUILDABLE_APPS = [a for a in ALL_APPS if a not in KNOWN_BROKEN]
+BUILDABLE_APPS = [a for a in ALL_APPS if a not in KNOWN_BROKEN | HARDWARE_ONLY]
 
 
 def _run_emulator(build_dir: Path, extra_args: list[str] = None,

@@ -1,6 +1,8 @@
 """CLI entry point — argparse setup and command dispatch."""
 
 import argparse
+import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -23,6 +25,7 @@ from kublet_dev.config import (
 )
 from kublet_dev.devices import load_devices, resolve_device_ip, save_device
 from kublet_dev.flash import (
+    backup_flash,
     blank_region,
     cleanup_generated_files,
     detect_serial_port,
@@ -30,7 +33,14 @@ from kublet_dev.flash import (
     generate_nvs,
     get_wifi_credentials,
 )
-from kublet_dev.network import read_config, send_config, send_gif, wait_for_device
+from kublet_dev.network import (
+    read_config,
+    read_settings,
+    send_config,
+    send_gif,
+    wait_for_device,
+    write_settings,
+)
 
 
 # ===========================================================================
@@ -72,6 +82,9 @@ def cmd_init(args: argparse.Namespace) -> None:
         app_config["server_url"] = server_url
     else:
         print("\n  ⚠ Could not detect local IP — server_url not set in NVS")
+    if device_name:
+        # The kubelt app uses this as its mDNS name: kublet-<name>.local
+        app_config["device_name"] = device_name
 
     # 3. Generate NVS
     generate_nvs(ssid, pw, app_config=app_config if app_config else None)
@@ -120,6 +133,110 @@ def cmd_init(args: argparse.Namespace) -> None:
                 print(f"    ./tools/dev deploy <app> {device_name}")
     finally:
         cleanup_generated_files()
+
+
+def cmd_backup(args: argparse.Namespace) -> None:
+    """Read the whole flash chip into backups/<name>-<timestamp>.bin."""
+    name = args.name or input("  Backup label (e.g. cube1): ").strip() or "kublet"
+    port = args.port or detect_serial_port()
+    print(f"💾 Backing up {name} from {port}")
+    try:
+        path = backup_flash(port, name)
+    except RuntimeError as e:
+        print(f"  ✗ {e}")
+        sys.exit(1)
+    print(f"\n  ✓ Saved {path.relative_to(REPO_ROOT)} ({path.stat().st_size // 1024} KB)")
+    print("  Flash encryption is on, so this dump only restores onto this same cube:")
+    print(f"    uvx esptool -p {port} -b 460800 write-flash 0x0 backups/{path.name}")
+
+
+def _device_ip(ref: str, devices: dict[str, str]) -> str:
+    """A registered device name, or a literal IP address / hostname."""
+    if ref in devices and ref != "_default":
+        return devices[ref]
+    if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ref) or ref.endswith(".local"):
+        return ref
+    known = ", ".join(n for n in sorted(devices) if n != "_default") or "none"
+    print(f"Error: unknown device '{ref}' (registered: {known})")
+    sys.exit(1)
+
+
+def cmd_sync(args: argparse.Namespace) -> None:
+    """Copy kubelt settings from one cube (or a JSON file) to others.
+
+    Everything is copied except the name, so every cube keeps its own
+    kublet-<name>.local hostname.
+    """
+    devices = load_devices()
+
+    source_path = Path(args.source)
+    if args.source.endswith(".json") and source_path.exists():
+        source = json.loads(source_path.read_text(encoding="utf-8"))
+        source_ip = None
+        print(f"📄 Settings from {source_path}")
+    else:
+        source_ip = _device_ip(args.source, devices)
+        source = read_settings(source_ip)
+        if source is None:
+            print(f"Error: no kubelt settings at http://{source_ip}/api/settings")
+            print("  Is the cube on, and does it run the kubelt app?")
+            sys.exit(1)
+        print(f"📥 Settings from {args.source} ({source_ip})")
+
+    screens = source.get("screens", [])
+    print(f"  {len(screens)} screen(s), rotate {source.get('rotate')} s, "
+          f"brightness {source.get('brightness')}")
+    for i, sc in enumerate(screens, 1):
+        print(f"    {i}. {sc.get('title') or '(untitled)'}  {sc.get('url', '')}")
+
+    if args.save:
+        out = Path(args.save)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(source, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        print(f"  ✓ Saved to {out}")
+
+    if args.targets:
+        targets = list(args.targets)
+    else:
+        targets = [
+            n for n in sorted(devices)
+            if n != "_default" and devices[n] != source_ip
+        ]
+    if not targets:
+        if not args.save:
+            print("\nNo target cubes. Name them, or register more with init.")
+        return
+
+    failed = 0
+    print()
+    for ref in targets:
+        ip = _device_ip(ref, devices)
+        if ip == source_ip:
+            continue
+        current = read_settings(ip)
+        if current is None:
+            print(f"  ✗ {ref} ({ip}): not reachable or not running kubelt, skipped")
+            failed += 1
+            continue
+
+        wanted = dict(source)
+        wanted["name"] = current.get("name") or ref
+        if current == wanted:
+            print(f"  = {ref} ({ip}): already in sync")
+            continue
+        if args.dry_run:
+            print(f"  ~ {ref} ({ip}): would update '{wanted['name']}'")
+            continue
+
+        ok, detail = write_settings(ip, wanted)
+        if ok:
+            print(f"  ✓ {ref} ({ip}): {detail}")
+        else:
+            print(f"  ✗ {ref} ({ip}): {detail}")
+            failed += 1
+
+    if failed:
+        sys.exit(1)
 
 
 def cmd_logs(args: argparse.Namespace) -> None:
@@ -353,6 +470,8 @@ examples:
   ./tools/dev deploy stock --ip 192.168.1.50  # override with explicit IP
   ./tools/dev config kitchen                  # show config stored on "kitchen"
   ./tools/dev config kitchen server_url=auto  # point it at this machine
+  ./tools/dev sync kitchen                    # copy kitchen's screens to all other cubes
+  ./tools/dev sync kitchen --save cubes.json  # ...and keep a backup of them
   ./tools/dev devices                         # list registered devices
   ./tools/dev logs                            # stream logs (auto-detect port)
         """,
@@ -393,6 +512,21 @@ examples:
         "--no-wait",
         action="store_true",
         help="Skip post-flash connectivity checks",
+    )
+
+    # -- backup --
+    p_backup = subparsers.add_parser(
+        "backup",
+        help="Dump the whole 4 MB flash over USB (do this before the first init)",
+    )
+    p_backup.add_argument(
+        "--name",
+        help="Label for the backup file (e.g. cube1). Prompted if omitted.",
+    )
+    p_backup.add_argument(
+        "-p",
+        "--port",
+        help="USB serial port (auto-detected if omitted)",
     )
 
     # -- logs --
@@ -467,6 +601,31 @@ examples:
         help="Save the values but do not restart the device",
     )
 
+    # -- sync --
+    p_sync = subparsers.add_parser(
+        "sync",
+        help="Copy kubelt screens/settings from one cube to others (names are kept)",
+    )
+    p_sync.add_argument(
+        "source",
+        help="Device name, IP, or a .json file saved with --save",
+    )
+    p_sync.add_argument(
+        "targets",
+        nargs="*",
+        help="Devices to update (default: every other registered device)",
+    )
+    p_sync.add_argument(
+        "--save",
+        metavar="FILE",
+        help="Also write the source settings to a JSON file (a config backup)",
+    )
+    p_sync.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show what would change without writing",
+    )
+
     # -- gif --
     p_gif = subparsers.add_parser(
         "gif",
@@ -502,10 +661,12 @@ examples:
     commands = {
         "build": cmd_build,
         "init": cmd_init,
+        "backup": cmd_backup,
         "logs": cmd_logs,
         "devices": cmd_devices,
         "deploy": cmd_deploy,
         "config": cmd_config,
+        "sync": cmd_sync,
         "gif": cmd_gif,
     }
     commands[args.command](args)

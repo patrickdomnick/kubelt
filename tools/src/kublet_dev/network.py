@@ -2,7 +2,9 @@
 
 import json
 import re
+import socket
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -41,9 +43,19 @@ def read_ip_from_serial(port: str, timeout: int = 15) -> str | None:
     return found_ip
 
 
-def resolve_mdns_fallback() -> str | None:
-    """Fallback: flush mDNS cache and do a fresh dns-sd lookup."""
+def resolve_mdns_fallback(hostname: str = "esp32.local") -> str | None:
+    """Fallback: resolve the device's mDNS name.
+
+    Windows 10+ and most Linux desktops resolve .local names through the
+    normal resolver. macOS gets a cache flush and a fresh dns-sd lookup.
+    """
     print("  Trying mDNS fallback...")
+    if sys.platform != "darwin":
+        try:
+            return socket.gethostbyname(hostname)
+        except OSError:
+            return None
+
     for cmd in [["dscacheutil", "-flushcache"], ["killall", "-HUP", "mDNSResponder"]]:
         try:
             subprocess.run(cmd, capture_output=True, timeout=5)
@@ -55,7 +67,7 @@ def resolve_mdns_fallback() -> str | None:
     ip_pattern = re.compile(r"(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})")
     try:
         proc = subprocess.Popen(
-            ["dns-sd", "-G", "v4", "esp32.local"],
+            ["dns-sd", "-G", "v4", hostname],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -79,14 +91,20 @@ def resolve_mdns_fallback() -> str | None:
 def ping_device(ip: str, count: int = 3) -> bool:
     """Ping the device and return True if it responds."""
     print(f"\n🏓 Pinging {ip}...")
-    result = subprocess.run(
-        ["ping", "-c", str(count), "-t", "5", ip],
-        capture_output=True,
-        text=True,
+    if sys.platform == "win32":
+        cmd = ["ping", "-n", str(count), "-w", "5000", ip]
+    elif sys.platform == "darwin":
+        cmd = ["ping", "-c", str(count), "-t", "5", ip]
+    else:
+        cmd = ["ping", "-c", str(count), "-W", "5", ip]
+    result = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    # Windows ping exits 0 on "Destination host unreachable"; require a reply.
+    replied = result.returncode == 0 and (
+        sys.platform != "win32" or "TTL=" in result.stdout.upper()
     )
-    if result.returncode == 0:
+    if replied:
         for line in result.stdout.splitlines():
-            if "packet loss" in line:
+            if "packet loss" in line or "Lost" in line or "Verloren" in line:
                 print(f"  {line.strip()}")
                 break
         return True
@@ -142,6 +160,43 @@ def send_config(ip: str, values: dict[str, str], restart: bool = True) -> bool:
     except (urllib.error.URLError, OSError) as e:
         print(f"  ✗ Could not reach {ip}: {e}")
         return False
+
+
+def read_settings(ip: str, timeout: int = 10) -> dict | None:
+    """Read the kubelt app's settings (name, rotation, screens).
+
+    Returns None when the device is unreachable or does not run kubelt.
+    """
+    try:
+        with urllib.request.urlopen(f"http://{ip}/api/settings", timeout=timeout) as resp:
+            data = json.loads(resp.read().decode())
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and "screens" in data else None
+
+
+def write_settings(ip: str, settings: dict, timeout: int = 15) -> tuple[bool, str]:
+    """Store kubelt settings on a device. Returns (ok, message)."""
+    req = urllib.request.Request(
+        f"http://{ip}/api/settings",
+        data=json.dumps(settings).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            reply = json.loads(resp.read().decode() or "{}")
+    except urllib.error.HTTPError as e:
+        try:
+            detail = json.loads(e.read().decode()).get("error", "")
+        except (ValueError, OSError):
+            detail = ""
+        return False, f"HTTP {e.code} {detail}".strip()
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return False, f"could not reach {ip}: {e}"
+    if not reply.get("ok"):
+        return False, reply.get("error", "device rejected the settings")
+    return True, "restarting" if reply.get("restart") else "applied"
 
 
 def send_gif(ip: str, gif: Path, seconds: int, timeout: int = 60) -> bool:
