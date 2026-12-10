@@ -3,6 +3,8 @@
 WebServer server(80);
 
 static volatile bool _otaPendingRestart = false;
+static volatile bool _otaInProgress = false;
+static bool _otaRefused = false;  // this upload came from a foreign Origin
 static unsigned long _otaRestartRequestedAt = 0;
 
 /* NVS namespace that apps read their config from, and the NVS key size limit */
@@ -30,6 +32,17 @@ const char* OTAServer::hostname() { return _hostname.c_str(); }
 
 WebServer& OTAServer::web() { return server; }
 
+bool OTAServer::updating() { return _otaInProgress; }
+
+bool OTAServer::foreignOrigin() {
+  if (!server.hasHeader("Origin")) return false;
+  String origin = server.header("Origin");
+  if (origin.length() == 0) return false;
+  int p = origin.indexOf("://");
+  String host = p < 0 ? origin : origin.substring(p + 3);  // "null" stays "null": refused
+  return !host.equalsIgnoreCase(server.hostHeader());
+}
+
 /***************************************************************************************
 ** Function name:           init
 ** Description:             Initialize OTA server and endpoint
@@ -49,17 +62,29 @@ void OTAServer::init() {
   });
 
   /* Collect custom header for firmware MD5 verification */
-  const char* headerKeys[] = {"X-Firmware-MD5"};
-  server.collectHeaders(headerKeys, 1);
+  /* and Origin, to refuse cross-site posts from a browser (see foreignOrigin) */
+  const char* headerKeys[] = {"X-Firmware-MD5", "Origin"};
+  server.collectHeaders(headerKeys, 2);
 
   /*handling uploading firmware file */
   server.on("/update", HTTP_POST, []() {
     server.sendHeader("Connection", "close");
+    if (_otaRefused) {
+      _otaRefused = false;
+      server.send(403, "text/plain", "cross-site upload refused");
+      return;
+    }
     server.send(200, "text/plain", (Update.hasError()) ? "FAIL" : "OK");
     ESP.restart();
   }, []() {
     HTTPUpload& upload = server.upload();
     if (upload.status == UPLOAD_FILE_START) {
+      _otaRefused = foreignOrigin();
+      if (_otaRefused) {
+        Serial.println("OTA: upload from a foreign Origin refused");
+        return;
+      }
+      _otaInProgress = true;
       Serial.printf("Update: %s\n", upload.filename.c_str());
       if (!Update.begin(UPDATE_SIZE_UNKNOWN)) { //start with max available size
         Update.printError(Serial);
@@ -72,6 +97,8 @@ void OTAServer::init() {
           Serial.printf("OTA: MD5 verification enabled: %s\n", md5.c_str());
         }
       }
+    } else if (_otaRefused) {
+      return;
     } else if (upload.status == UPLOAD_FILE_WRITE) {
       /* flashing firmware to ESP*/
       if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
@@ -86,6 +113,12 @@ void OTAServer::init() {
         Serial.println("OTA: Update FAILED (possible MD5 mismatch or write error)");
         Update.printError(Serial);
       }
+      _otaInProgress = false;
+    } else if (upload.status == UPLOAD_FILE_ABORTED) {
+      /* connection dropped mid-upload: discard it, keep running the old app */
+      Update.abort();
+      _otaInProgress = false;
+      Serial.println("OTA: upload aborted");
     }
   });
 
@@ -99,6 +132,10 @@ void OTAServer::init() {
 
   /* write the app config over WiFi, so a USB re-init is not needed */
   server.on("/config", HTTP_POST, []() {
+    if (foreignOrigin()) {
+      server.send(403, "text/plain", "cross-site request refused");
+      return;
+    }
     int written = 0;
     int skipped = 0;
     bool restart = true;

@@ -7,7 +7,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-from kublet_dev.build import build_firmware, ota_send, write_user_setup
+from kublet_dev.build import (
+    app_version,
+    build_firmware,
+    check_firmware_size,
+    ota_send,
+    wait_for_version,
+)
 from kublet_dev.config import (
     APPS_DIR,
     DEV_FIRMWARE,
@@ -33,6 +39,7 @@ from kublet_dev.flash import (
     generate_nvs,
     get_wifi_credentials,
 )
+from kublet_dev.publish import copy_channel, publish, read_manifest
 from kublet_dev.network import (
     read_config,
     read_settings,
@@ -295,9 +302,24 @@ def cmd_deploy(args: argparse.Namespace) -> None:
     app_dir = resolve_app_dir(args.app)
     app_name = app_dir.name
 
-    ip = resolve_device_ip(getattr(args, "device", None), args.ip)
+    device = getattr(args, "device", None)
+    deploy_all = getattr(args, "all", False)
+    if deploy_all and (device or args.ip):
+        print("Error: --all deploys to every registered cube; drop the device name / --ip.")
+        sys.exit(2)
 
-    print(f"🚀 Deploying '{app_name}' to {ip}")
+    if deploy_all:
+        devices = load_devices()
+        targets = [(n, devices[n]) for n in sorted(devices) if n != "_default"]
+        if not targets:
+            print("Error: no cubes registered. Run './tools/dev devices' to check.")
+            sys.exit(1)
+        print(f"🚀 Deploying '{app_name}' to {len(targets)} cube(s): "
+              + ", ".join(n for n, _ in targets))
+    else:
+        ip = resolve_device_ip(device, args.ip)
+        targets = [(device or ip, ip)]
+        print(f"🚀 Deploying '{app_name}' to {ip}")
 
     # Run app-specific setup if present (e.g. OAuth flows, code generation)
     setup_script = app_dir / "setup.py"
@@ -311,23 +333,103 @@ def cmd_deploy(args: argparse.Namespace) -> None:
     firmware_bin = app_dir / ".pio" / "build" / "esp32dev" / "firmware.bin"
 
     if not args.skip_build:
-        pio = find_pio()
-        print(f"\n🔨 Building {app_name}...")
-        write_user_setup(app_dir)
-        print("  Compiling...")
-        result = subprocess.run([pio, "run"], cwd=app_dir)
-        if result.returncode != 0 or not firmware_bin.exists():
-            print("\n  ✗ Build failed.")
-            sys.exit(1)
-        size_kb = firmware_bin.stat().st_size / 1024
-        print(f"  ✓ Build succeeded ({size_kb:.0f} KB)")
+        print()
+        firmware_bin = build_firmware(app_dir)
+    elif firmware_bin.exists():
+        check_firmware_size(app_dir, firmware_bin)
 
     if not firmware_bin.exists():
         print("  ✗ No firmware found. Run without --skip-build first.")
         sys.exit(1)
 
-    print()
-    ota_send(ip, firmware_bin, app_name)
+    expected = app_version(app_dir)
+    done: list[str] = []
+    for name, ip in targets:
+        print()
+        if len(targets) > 1:
+            print(f"── {name} ({ip}) ──")
+        ok, detail = _deploy_one(ip, firmware_bin, app_name, expected)
+        print(f"  {'✓' if ok else '✗'} {detail}")
+        if not ok:
+            if len(targets) > 1:
+                rest = [n for n, _ in targets if n != name and n not in done]
+                print(f"\nStopped. Updated: {', '.join(done) or 'none'}. "
+                      f"Not updated: {', '.join([name] + rest)}.")
+            sys.exit(1)
+        done.append(name)
+    if len(targets) > 1:
+        print(f"\n✅ All {len(done)} cubes run the new '{app_name}' build.")
+
+
+def cmd_publish(args: argparse.Namespace) -> None:
+    """Put a build where managed cubes pull it from (the hub's shared folder)."""
+    folder = args.to or load_env().get("KUBE_FAMILY_DIR", "")
+    if not folder:
+        print("Error: no shared folder. Pass --to <path> or set KUBE_FAMILY_DIR in tools/.env "
+              "(the kube-family share: a UNC path or a mapped drive).")
+        sys.exit(2)
+    root = Path(folder)
+    if not root.is_dir():
+        print(f"Error: {root} is not a folder (is the share mounted?)")
+        sys.exit(1)
+
+    if args.promote:
+        try:
+            m = copy_channel(root, args.promote, args.channel)
+        except (ValueError, OSError) as e:
+            print(f"  ✗ {e}")
+            sys.exit(1)
+        print(f"✅ Channel '{args.channel}' now serves v{m['version']} (from '{args.promote}').")
+        return
+
+    app_dir = resolve_app_dir(args.app)
+    firmware_bin = app_dir / ".pio" / "build" / "esp32dev" / "firmware.bin"
+    if not args.skip_build:
+        firmware_bin = build_firmware(app_dir)
+    elif firmware_bin.exists():
+        check_firmware_size(app_dir, firmware_bin)
+    if not firmware_bin.exists():
+        print("  ✗ No firmware found. Run without --skip-build first.")
+        sys.exit(1)
+    version = app_version(app_dir)
+    if not version:
+        print(f"  ✗ {app_dir.name} declares no #define ..._VERSION; managed cubes need one.")
+        sys.exit(1)
+
+    before = read_manifest(root, args.channel)
+    try:
+        m = publish(firmware_bin, root, args.channel, app_dir.name, version)
+    except (ValueError, OSError) as e:
+        print(f"  ✗ {e}")
+        sys.exit(1)
+    was = f" (was v{before['version']})" if before and before.get("version") != version else ""
+    print(f"✅ Channel '{args.channel}' now serves {app_dir.name} v{version}{was}: "
+          f"{m['size']:,} bytes, sha256 {m['sha256'][:12]}…")
+    print("   Cubes on this channel install it at their next feed check (boot, then every 6 h).")
+    if before and before.get("version") == version and before.get("sha256") != m["sha256"]:
+        print("   Note: same version as before but different bytes. Cubes already on "
+              f"v{version} will not install it; bump the version.")
+
+
+def _deploy_one(ip: str, firmware: Path, app_name: str,
+                expected: str | None) -> tuple[bool, str]:
+    """Send firmware to one cube, then confirm it came back with the new version.
+
+    Returns (ok, message). A cube without /api/status (not kubelt) only gets
+    the reboot check that ota_send does itself.
+    """
+    try:
+        ota_send(ip, firmware, app_name)
+    except SystemExit:
+        return False, f"upload to {ip} failed"
+    if not expected:
+        return True, f"{ip} updated"
+    seen = wait_for_version(ip, expected)
+    if seen == expected:
+        return True, f"{ip} runs v{seen}"
+    if seen is None:
+        return True, f"{ip} updated (it reports no version to check)"
+    return False, f"{ip} still reports v{seen}, expected v{expected}"
 
 
 def list_library() -> list[Path]:
@@ -468,6 +570,7 @@ examples:
   ./tools/dev deploy stock                    # deploy to default device
   ./tools/dev deploy stock kitchen            # deploy to "kitchen"
   ./tools/dev deploy stock --ip 192.168.1.50  # override with explicit IP
+  ./tools/dev deploy kubelt --all             # update every registered cube
   ./tools/dev config kitchen                  # show config stored on "kitchen"
   ./tools/dev config kitchen server_url=auto  # point it at this machine
   ./tools/dev sync kitchen                    # copy kitchen's screens to all other cubes
@@ -574,6 +677,31 @@ examples:
         action="store_true",
         help="Skip the build step and only send the existing firmware",
     )
+    p_deploy.add_argument(
+        "--all",
+        action="store_true",
+        help="Deploy to every registered cube, one after another; stop at the first failure",
+    )
+
+    # -- publish --
+    p_publish = subparsers.add_parser(
+        "publish",
+        help="Publish a build for managed cubes to pull (hub shared folder)",
+        description="Copy firmware.bin and a manifest into <kube-family>/published/firmware/"
+                    "<channel>/. Managed cubes on that channel install it at their next check.",
+        epilog="Examples:\n"
+               "  tools/dev publish kubelt                               build, publish to 'test'\n"
+               "  tools/dev publish kubelt --channel stable --from test  promote test to stable",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_publish.add_argument("app", nargs="?", default="kubelt", help="App to build (default kubelt)")
+    p_publish.add_argument("--channel", default="test",
+                           help="Channel to publish to (default 'test'; family cubes follow 'stable')")
+    p_publish.add_argument("--from", dest="promote", metavar="CHANNEL",
+                           help="Copy what another channel serves instead of building")
+    p_publish.add_argument("--to", help="Shared folder root (default: KUBE_FAMILY_DIR in tools/.env)")
+    p_publish.add_argument("--skip-build", action="store_true",
+                           help="Publish the existing firmware.bin without building")
 
     # -- config --
     p_config = subparsers.add_parser(
@@ -665,6 +793,7 @@ examples:
         "logs": cmd_logs,
         "devices": cmd_devices,
         "deploy": cmd_deploy,
+        "publish": cmd_publish,
         "config": cmd_config,
         "sync": cmd_sync,
         "gif": cmd_gif,

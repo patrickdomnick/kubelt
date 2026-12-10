@@ -1,7 +1,8 @@
 #pragma once
 
 // Draws every screen into one full-frame 8-bit sprite and pushes it at once,
-// so redraws do not flicker.
+// so redraws do not flicker. Image screens bypass the sprite (image.cpp) and
+// draw 16-bit pixels straight to the display.
 
 #include <Arduino.h>
 #include <kgfx.h>
@@ -13,8 +14,10 @@ namespace render {
 
 void begin(KGFX& ui);
 void setBrightness(uint8_t level);
+TFT_eSPI& tft();
 
-// Value screen: title, big value + unit, status line, history chart.
+// One screen: header (title, page, status dot) plus the body for its type.
+// Image screens only get the header and a loading / error text here.
 void screen(const ScreenCfg& cfg, const ScreenState& st, int index, int count);
 
 // Centered title and up to 6 text lines (setup, info, errors).

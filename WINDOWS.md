@@ -54,6 +54,10 @@ curl.exe "http://localhost:8198/api/metric/push?name=power&value=3.2&unit=kW"
 
 Then add a screen with the URL `http://<pc-ip>:8198/api/metric?name=power`, value path `value` and history path `history`.
 
+## Live data from your NAS: kublet-hub
+
+For real values (GitHub, UniFi, Synology, Gmail, Outlook.com, Apple Home devices over Matter, and photos as 240×240 JPEGs), run the always-on hub in Docker on your NAS. Setup steps and the endpoint list are in [hub/README.md](hub/README.md). Open `http://<nas-ip>:8199/api/catalog` for ready-to-paste cube URLs: for example, a value screen with the URL `http://<nas-ip>:8199/m/gmail.unread`, value path `value` and history path `history`.
+
 ## Same screens on every cube
 
 Set up the screens on one cube's page, then copy them to the others. Each cube keeps its own name and hostname:

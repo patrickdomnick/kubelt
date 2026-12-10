@@ -2,6 +2,8 @@
 
 import hashlib
 import http.client
+import json
+import re
 import subprocess
 import sys
 import time
@@ -25,8 +27,74 @@ def write_user_setup(app_dir: Path) -> None:
     print("  ✓ Wrote User_Setup.h (SPI @ 40 MHz)")
 
 
+# OTA slot size of the stock partition table (app0/app1, 0x140000 each). The
+# cubes cannot be USB-flashed, so an image that does not fit can never be
+# installed, and the partition table must never change.
+OTA_SLOT_BYTES = 0x140000
+_MAX_SIZE_RE = re.compile(r"^\s*;\s*kublet-max-size\s*=\s*(\d+)", re.MULTILINE)
+_VERSION_RE = re.compile(r'#define\s+\w+_VERSION\s+"([^"]+)"')
+
+
+def max_firmware_size(app_dir: Path) -> int:
+    """Size limit for an app's firmware.bin.
+
+    An app can set a tighter limit than the OTA slot with a comment in its
+    platformio.ini, e.g. `; kublet-max-size = 1240000`, to keep headroom.
+    """
+    ini = app_dir / "platformio.ini"
+    if ini.exists():
+        m = _MAX_SIZE_RE.search(ini.read_text(encoding="utf-8"))
+        if m:
+            return min(int(m.group(1)), OTA_SLOT_BYTES)
+    return OTA_SLOT_BYTES
+
+
+def check_firmware_size(app_dir: Path, firmware: Path) -> None:
+    """Print the size and headroom; exit if the image is over the limit."""
+    size = firmware.stat().st_size
+    limit = max_firmware_size(app_dir)
+    headroom = limit - size
+    if headroom < 0:
+        print(f"  ✗ Firmware is {size:,} bytes, {-headroom:,} over the {limit:,}-byte limit.")
+        print("    Make it smaller first: an image that does not fit cannot be sent over WiFi.")
+        sys.exit(1)
+    print(f"  ✓ Size {size:,} bytes, {headroom // 1024} KB under the {limit:,}-byte limit")
+
+
+def app_version(app_dir: Path) -> str | None:
+    """The version an app declares as `#define <NAME>_VERSION "x.y.z"`."""
+    for header in sorted((app_dir / "src").glob("*.h")):
+        m = _VERSION_RE.search(header.read_text(encoding="utf-8", errors="replace"))
+        if m:
+            return m.group(1)
+    return None
+
+
+def device_version(ip: str, timeout: int = 5) -> str | None:
+    """Version a kubelt cube reports in /api/status, if any."""
+    try:
+        with urllib.request.urlopen(f"http://{ip}/api/status", timeout=timeout) as resp:
+            data = json.loads(resp.read().decode())
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    version = data.get("version") if isinstance(data, dict) else None
+    return str(version) if version else None
+
+
+def wait_for_version(ip: str, expected: str, timeout: float = 45) -> str | None:
+    """Poll /api/status until the cube reports `expected`; return the last version seen."""
+    deadline = time.monotonic() + timeout
+    seen = None
+    while time.monotonic() < deadline:
+        seen = device_version(ip) or seen
+        if seen == expected:
+            return seen
+        time.sleep(3)
+    return seen
+
+
 def build_firmware(app_dir: Path) -> Path:
-    """Compile firmware and return path to the .bin file."""
+    """Compile firmware, check it fits, and return the path to the .bin file."""
     pio = find_pio()
     app_name = app_dir.name
     print(f"Building '{app_name}'...")
@@ -35,13 +103,13 @@ def build_firmware(app_dir: Path) -> Path:
 
     print("  Compiling...")
     result = subprocess.run([pio, "run"], cwd=app_dir)
-    if result.returncode != 0:
+    firmware = app_dir / ".pio/build/esp32dev/firmware.bin"
+    if result.returncode != 0 or not firmware.exists():
         print("  ✗ Build failed")
         sys.exit(1)
 
-    firmware = app_dir / ".pio/build/esp32dev/firmware.bin"
-    size_kb = firmware.stat().st_size / 1024
-    print(f"  ✓ Build succeeded ({size_kb:.0f} KB)")
+    print("  ✓ Build succeeded")
+    check_firmware_size(app_dir, firmware)
     return firmware
 
 

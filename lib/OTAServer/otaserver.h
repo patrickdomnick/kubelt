@@ -45,6 +45,18 @@ class OTAServer {
     // app replaces the plain-text health check at "/").
     WebServer& web();
 
+    // True while a firmware upload to /update is being received. Apps should
+    // pause network and flash work meanwhile, so the update gets the heap,
+    // the bandwidth and the flash to itself.
+    bool updating();
+
+    // True when the current request carries an Origin header for another
+    // host: a page on some other site posting to the device from a browser
+    // on the LAN. Browsers always send Origin on cross-site POSTs; tools and
+    // the device's own pages do not send a foreign one. Use it to refuse
+    // state-changing requests (the library does for /update and /config).
+    static bool foreignOrigin();
+
     // A pushed GIF waits here until the app collects it. The app owns the
     // playback, because only the app knows how to restore its own screen.
     bool gifReady();

@@ -1,10 +1,16 @@
 // kubelt: one firmware for all cubes.
 //
-// Each screen polls an HTTP endpoint for JSON and shows one value plus a
-// history chart. Screens rotate on a timer; the button cycles them (short
-// press) or shows device info (long press). Everything is configured in the
-// browser at http://kublet-<name>.local/. With no working WiFi the cube opens
-// a setup hotspot "Kublet-xxxx" instead.
+// Each screen polls an HTTP endpoint and shows one value with a history
+// chart, up to four tiles, a short list, or a JPEG image. Screens rotate on
+// a timer; the button cycles them (short press) or shows device info (long
+// press). Everything is configured in the browser at
+// http://kublet-<name>.local/. With no working WiFi the cube opens a setup
+// hotspot "Kublet-xxxx" instead.
+//
+// Fetching runs in its own task on core 0, so a slow or dead data source can
+// never block the button, the settings page or a WiFi firmware update.
+// A cube with a "managed" feed URL also pulls its settings and firmware from
+// that feed (manage.cpp), so it stays updatable when it is far away.
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -13,6 +19,9 @@
 
 #include "app.h"
 #include "fetch.h"
+#include "image.h"
+#include "manage.h"
+#include "net.h"
 #include "render.h"
 #include "settings.h"
 #include "web.h"
@@ -21,6 +30,7 @@
 #define LONG_PRESS_MS 1500
 #define WIFI_TIMEOUT_MS 20000
 #define PORTAL_RETRY_MS (5UL * 60 * 1000)  // retry WiFi when nobody uses the hotspot
+#define FETCH_STACK 12288        // TLS handshake + JSON parsing + a 1 KB copy buffer
 
 OTAServer otaserver;
 KGFX ui;
@@ -29,8 +39,11 @@ Settings cfg;
 ScreenState states[MAX_SCREENS];
 Mode mode = Mode::Station;
 int current = 0;
-bool redrawNeeded = true;
+volatile bool redrawNeeded = true;
 String apName;
+SemaphoreHandle_t dataLock = nullptr;
+uint32_t sketchBytes = 0;
+uint32_t otaSlotBytes = 0;
 
 static bool showInfo = false;
 static unsigned long lastRotate = 0;
@@ -38,16 +51,28 @@ static unsigned long lastDraw = 0;
 static unsigned long restartAt = 0;
 static unsigned long portalSince = 0;
 static int nextFetch = 0;
+static uint32_t cfgGen = 0;              // bumped on every settings change
+static volatile int pendingJump = -1;    // screen that just turned "alert"
+static int drawnImage = -1;              // image screen currently on the display
+static uint32_t drawnImageVersion = 0;
+static bool drawnImageError = false;
 
 // --- callbacks used by web.cpp ---------------------------------------------
 
 void applySettings(const Settings& next) {
-  cfg = next;
-  for (auto& st : states) st.reset();
-  if (current >= cfg.count) current = 0;
-  nextFetch = 0;
+  {
+    DataLock lock;
+    cfg = next;
+    for (auto& st : states) st.reset();
+    if (current >= cfg.count) current = 0;
+    nextFetch = 0;
+    cfgGen++;
+    image::prune(cfg);
+  }
+  net::configure(cfg.name, cfg.managed);
   render::setBrightness(cfg.brightness);
   lastRotate = millis();
+  drawnImage = -1;
   redrawNeeded = true;
   Serial.printf("Settings applied: %u screen(s)\n", cfg.count);
 }
@@ -73,9 +98,41 @@ static void drawInfo() {
   render::message(cfg.name, lines, n, 0x07FF);
 }
 
+// Image screens are only redrawn when something changed: decoding a JPEG
+// takes a few hundred ms, too slow for the 5 s refresh of the other screens.
+static bool drawImageScreen(const ScreenCfg& sc, const ScreenState& st) {
+  if (st.imageVersion == 0) return false;  // nothing stored yet: normal screen
+  bool err = st.error.length() > 0;
+  if (drawnImage == current && drawnImageVersion == st.imageVersion && drawnImageError == err) {
+    return true;
+  }
+  if (!image::draw(current, st)) return false;
+  if (err) render::tft().fillCircle(229, 11, 5, TFT_RED);  // last fetch failed
+  drawnImage = current;
+  drawnImageVersion = st.imageVersion;
+  drawnImageError = err;
+  return true;
+}
+
 static void draw() {
   lastDraw = millis();
   redrawNeeded = false;
+  int progress = manage::progress();
+  if (progress >= 0) {
+    drawnImage = -1;
+    String lines[] = {"Installing new firmware", String(progress) + "%", "Please keep the cube plugged in"};
+    render::message("Updating", lines, 3, 0xFFE0);
+    return;
+  }
+  if (!showInfo && mode == Mode::Station && cfg.count > 0) {
+    DataLock lock;
+    const ScreenCfg& sc = cfg.screens[current];
+    if (sc.type == ScreenType::Image && drawImageScreen(sc, states[current])) return;
+    drawnImage = -1;
+    render::screen(sc, states[current], current, cfg.count);
+    return;
+  }
+  drawnImage = -1;
   if (showInfo) {
     drawInfo();
     return;
@@ -86,32 +143,72 @@ static void draw() {
     render::message("WiFi setup", lines, 3, 0xFFE0);
     return;
   }
-  if (cfg.count == 0) {
-    String lines[] = {"No screens yet.", "Open in a browser:", "http://" + String(otaserver.hostname()) + ".local",
-                      WiFi.localIP().toString()};
-    render::message(cfg.name, lines, 4, 0x07FF);
-    return;
-  }
-  render::screen(cfg.screens[current], states[current], current, cfg.count);
+  String lines[] = {"No screens yet.", "Open in a browser:", "http://" + String(otaserver.hostname()) + ".local",
+                    WiFi.localIP().toString()};
+  render::message(cfg.name, lines, 4, 0x07FF);
 }
 
-// Refresh at most one due screen per loop pass, so the button and the web
-// page stay responsive. Every screen is refreshed, not just the visible one,
-// so charts keep filling in the background.
-static void refreshDue() {
-  if (cfg.count == 0 || WiFi.status() != WL_CONNECTED) return;
-  unsigned long now = millis();
-  for (int k = 0; k < cfg.count; k++) {
-    int i = (nextFetch + k) % cfg.count;
-    ScreenState& st = states[i];
-    if (st.attempted && now - st.lastAttempt < cfg.screens[i].everySec * 1000UL) continue;
+// --- fetching (core 0) ------------------------------------------------------
+//
+// Refreshes one due screen at a time, the visible one or not, so charts keep
+// filling in the background. The network part runs on a private copy of the
+// screen's state without the lock; the result is copied back only if the
+// settings did not change meanwhile.
 
-    bool ok = fetchScreen(cfg.screens[i], st);
-    Serial.printf("Fetch %d '%s': %s\n", i, cfg.screens[i].title.c_str(),
-                  ok ? String(st.value, 3).c_str() : st.error.c_str());
-    nextFetch = (i + 1) % cfg.count;
-    if (i == current) redrawNeeded = true;
-    return;
+static void fetchTask(void*) {
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(250));
+    // A firmware upload gets the heap, the network and the flash to itself.
+    if (otaserver.updating() || WiFi.status() != WL_CONNECTED) continue;
+    manage::poll(false);  // returns at once unless a feed check is due
+
+    int i = -1;
+    ScreenCfg sc;
+    ScreenState* work = nullptr;
+    uint32_t gen;
+    {
+      DataLock lock;
+      unsigned long now = millis();
+      for (int k = 0; k < cfg.count; k++) {
+        int idx = (nextFetch + k) % cfg.count;
+        const ScreenState& st = states[idx];
+        if (st.attempted && now - st.lastAttempt < cfg.screens[idx].everySec * 1000UL) continue;
+        i = idx;
+        break;
+      }
+      if (i < 0) continue;
+      sc = cfg.screens[i];
+      gen = cfgGen;
+      nextFetch = (i + 1) % cfg.count;
+      states[i].lastAttempt = now;
+      states[i].attempted = true;
+      work = new ScreenState(states[i]);
+    }
+
+    bool changed = false;
+    bool ok = sc.type == ScreenType::Image ? image::fetch(sc, i, *work, changed)
+                                           : fetchScreen(sc, *work);
+    work->lastAttempt = millis();
+    work->attempted = true;
+    {
+      DataLock lock;
+      if (gen == cfgGen) {
+        if (changed) image::commit(sc, i, *work);
+        uint8_t before = states[i].status;
+        states[i] = *work;
+        if (cfg.alertJump && work->status == ST_ALERT && before != ST_ALERT) pendingJump = i;
+        if (i == current) redrawNeeded = true;
+      } else if (changed) {
+        image::discard(i);
+      }
+    }
+    if (ok) {
+      Serial.printf("Fetch %d '%s' (%s): ok%s\n", i, sc.title.c_str(), settings::typeName(sc.type),
+                    changed ? ", new image" : "");
+    } else {
+      Serial.printf("Fetch %d '%s': %s\n", i, sc.title.c_str(), work->error.c_str());
+    }
+    delete work;
   }
 }
 
@@ -179,14 +276,30 @@ static void checkCrashLoop() {
                 safeMode ? " -> SAFE MODE" : "");
 }
 
+static void safeManageTask(void*) {
+  for (;;) {
+    manage::poll(true);
+    vTaskDelay(pdMS_TO_TICKS(5000));
+  }
+}
+
 static void runSafeMode() {
-  // Nothing but WiFi + OTA: no display, settings, fetching or web pages.
+  // Nothing but WiFi + OTA (LAN upload, and the managed feed if one is set):
+  // no display content, settings, fetching or web pages.
   otaserver.setHostname("kublet-safe");
   while (!otaserver.connectWiFi(30000)) {
     Serial.println("Safe mode: WiFi failed, retrying");
   }
   otaserver.run();
   Serial.printf("Safe mode: deploy a fixed build to %s\n", WiFi.localIP().toString().c_str());
+
+  String managed = settings::loadManaged();
+  if (managed.length()) {
+    net::configure("safe-mode", managed);
+    net::startClock();
+    xTaskCreatePinnedToCore(safeManageTask, "manage", FETCH_STACK, nullptr, 1, nullptr, 0);
+    Serial.printf("Safe mode: also pulling fixes from %s\n", managed.c_str());
+  }
 
   // Last, a plain status screen with the built-in font
   ui.init();
@@ -196,23 +309,28 @@ static void runSafeMode() {
   ui.tft.setTextColor(TFT_WHITE, TFT_BLACK);
   ui.tft.drawString("app crashed 3x", 20, 110, 2);
   ui.tft.drawString(WiFi.localIP().toString(), 20, 140, 4);
+  if (managed.length()) ui.tft.drawString("checking feed for a fix", 20, 180, 2);
 }
 
 void setup() {
   Serial.begin(460800);
   Serial.println("\nkubelt v" KUBELT_VERSION);
   checkCrashLoop();
+  net::begin();
+  manage::begin();
   if (safeMode) {
     runSafeMode();
     return;
   }
   pinMode(BUTTON_PIN, INPUT_PULLUP);
+  dataLock = xSemaphoreCreateMutex();
 
   ui.init();
   ui.clear();
   render::begin(ui);
 
   settings::load(cfg);
+  net::configure(cfg.name, cfg.managed);
   render::setBrightness(cfg.brightness);
 
   String host = settings::hostnameFor(cfg.name);
@@ -227,6 +345,7 @@ void setup() {
   if (otaserver.connectWiFi(WIFI_TIMEOUT_MS)) {
     mode = Mode::Station;
     WiFi.setAutoReconnect(true);
+    net::startClock();  // certificates of the managed feed are checked against it
   } else {
     mode = Mode::Portal;
     web::startPortal();
@@ -234,9 +353,16 @@ void setup() {
   }
   otaserver.run();  // /update keeps working in setup mode too, for recovery
 
+  // getSketchSize() hashes the whole running image (~0.6 s): measure once.
+  sketchBytes = ESP.getSketchSize();
+  otaSlotBytes = ESP.getFreeSketchSpace();
+  Serial.printf("Firmware %u KB, %u KB room for the next update\n", (unsigned)(sketchBytes / 1024),
+                (unsigned)(otaSlotBytes / 1024));
+
   if (mode == Mode::Station) {
     Serial.printf("Settings page: http://%s.local/ (%s)\n", otaserver.hostname(),
                   WiFi.localIP().toString().c_str());
+    xTaskCreatePinnedToCore(fetchTask, "fetch", FETCH_STACK, nullptr, 1, nullptr, 0);
   }
   lastRotate = millis();
   redrawNeeded = true;
@@ -270,7 +396,24 @@ void loop() {
     if (WiFi.softAPgetStationNum() > 0) portalSince = now;
     if (now - portalSince > PORTAL_RETRY_MS) requestRestart(0);
   } else {
-    refreshDue();
+    Settings fromFeed;
+    if (manage::takeSettings(fromFeed)) applySettings(fromFeed);
+    static int shownProgress = -1;
+    if (manage::progress() != shownProgress) {
+      shownProgress = manage::progress();
+      redrawNeeded = true;
+    }
+    int jump = pendingJump;
+    if (jump >= 0) {
+      // A screen just turned "alert": show it now and hold it a full rotation.
+      pendingJump = -1;
+      if (jump < cfg.count) {
+        current = jump;
+        showInfo = false;
+        lastRotate = now;
+        redrawNeeded = true;
+      }
+    }
     if (!showInfo && cfg.rotateSec > 0 && cfg.count > 1 &&
         now - lastRotate > cfg.rotateSec * 1000UL) {
       current = (current + 1) % cfg.count;

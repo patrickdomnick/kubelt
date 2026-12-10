@@ -1,5 +1,12 @@
 # Community 
 
+> **This fork** builds on [markusos/kublet-apps](https://github.com/markusos/kublet-apps) (itself based on the Kublet community repo, Apache-2.0). It adds, with changes to the original files:
+> - [`apps/kubelt`](apps/kubelt/README.md): one firmware for every cube, set up in the browser, updated over WiFi or from a feed.
+> - [`WINDOWS.md`](WINDOWS.md) and [`tools/`](tools/README.md): flashing, backup, deploy and publish on Windows.
+> - [`hub/`](hub/README.md): a Docker backend for a Synology NAS. A LAN instance holds the API keys (mail, UniFi, Synology, GitHub, Matter); a sealed internet-facing instance serves photo slideshows to cubes elsewhere.
+>
+> Nothing site-specific is in git: cube names and IPs live in `tools/.devices.yml`, secrets and NAS paths in `hub/.env`, sources in `hub/config.yml` (all gitignored).
+
 [![Docs](https://img.shields.io/badge/docs-developers.thekublet-blue?style=flat-square)](https://developers.thekublet.com)
 
 Community is a platform for users of Kublet to publish their apps for the Kublet community to download and use for their [kublet device](https://thekublet.com).

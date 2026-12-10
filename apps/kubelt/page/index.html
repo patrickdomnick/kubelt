@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<!-- The cube's settings page, served gzipped at "/" (gen_page.py builds
+     src/page_gz.h from this file). No external assets: the cube may be in
+     setup mode with no internet. Data from the cube or the hub is only ever
+     set via .value / .textContent, never innerHTML. -->
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kublet</title>
+<style>
+:root{--bg:#111418;--card:#1b2027;--line:#2c333d;--fg:#e8ecf1;--mute:#8b95a3;--acc:#00e676;--err:#ff5252;--warn:#ffab40}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:16px}
+h1{font-size:22px;margin:4px 0 2px}h2{font-size:16px;margin:0 0 10px;display:flex;gap:10px;align-items:center}
+.sub{color:var(--mute);font-size:13px;margin-bottom:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
+label{display:block;font-size:12px;color:var(--mute);margin:8px 0 3px}
+label.chk{display:flex;gap:8px;align-items:center;font-size:14px;color:var(--fg);margin-top:12px}
+input,select{width:100%;padding:8px;border-radius:6px;border:1px solid var(--line);background:#0d1014;color:var(--fg);font:inherit}
+input[type=checkbox]{width:auto}input[type=color]{padding:2px;height:36px}input[type=range]{padding:0}
+h2 select{width:auto;padding:4px 6px;font-size:13px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}.row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:0 12px}
+button{padding:8px 14px;border-radius:6px;border:1px solid var(--line);background:#252c35;color:var(--fg);font:inherit;cursor:pointer}
+button.primary{background:var(--acc);border-color:var(--acc);color:#002910;font-weight:600}
+button.danger{color:var(--err)}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}
+.live{font-size:13px;color:var(--mute);margin-left:auto}.live.err{color:var(--err)}
+.msg{min-height:20px;font-size:14px;margin:8px 0}.msg.err{color:var(--err)}.msg.ok{color:var(--acc)}
+.hint{font-size:12px;color:var(--mute);margin-top:6px}code{background:#0d1014;padding:1px 4px;border-radius:4px}
+progress{width:100%;height:10px;margin-top:10px}
+.hide{display:none}
+@media(max-width:560px){.row,.row3{grid-template-columns:1fr}}
+</style></head><body><main>
+<h1 id="title">Kublet</h1>
+<div class="sub" id="status">loading...</div>
+
+<div class="card" id="wifiCard">
+ <h2>WiFi</h2>
+ <div class="row">
+  <div><label>Network (SSID)</label><input id="ssid" list="nets" autocomplete="off"><datalist id="nets"></datalist></div>
+  <div><label>Password</label><input id="pw" type="password" placeholder="unchanged if empty"></div>
+ </div>
+ <div class="bar"><button id="scan">Scan</button><button id="saveWifi">Save WiFi &amp; restart</button></div>
+ <div class="msg" id="wifiMsg"></div>
+</div>
+
+<div class="card">
+ <h2>Cube</h2>
+ <div class="row3">
+  <div><label>Name (hostname kublet-&lt;name&gt;.local)</label><input id="name" maxlength="24"></div>
+  <div><label>Rotate every (s, 0 = button only)</label><input id="rotate" type="number" min="0" max="3600"></div>
+  <div><label>Brightness</label><input id="brightness" type="range" min="10" max="255"></div>
+ </div>
+ <label>Hub URL (optional, e.g. http://nas.local:8199)</label><input id="hub" placeholder="http://192.168.1.10:8199">
+ <label class="chk"><input id="alertJump" type="checkbox"> Jump to a screen when it turns red (alert)</label>
+ <label>Managed by (optional feed URL: the cube then pulls its settings and firmware from it)</label><input id="managed" placeholder="https://kube.example.synology.me/f/...">
+ <p class="hint" id="manageInfo"></p>
+</div>
+
+<div id="screens"></div>
+<div class="bar">
+ <button id="add">+ Add screen</button>
+ <button class="primary" id="save">Save</button>
+ <button id="restart">Restart cube</button>
+</div>
+<div class="msg" id="msg"></div>
+
+<div class="card">
+ <h2>Firmware update</h2>
+ <div class="hint" id="fwInfo"></div>
+ <input id="fw" type="file" accept=".bin">
+ <div class="bar"><button id="fwGo">Upload &amp; restart</button></div>
+ <progress id="fwBar" class="hide" max="100" value="0"></progress>
+ <div class="msg" id="fwMsg"></div>
+</div>
+
+<div class="card hint">
+ <b>Value</b>: a URL returning JSON such as <code>{"value": 21.4, "unit": "°C", "history": [20.9, 21.4], "status": "ok"}</code>.
+ Paths are dotted: <code>value</code>, <code>data.temp</code>, <code>items.0.v</code>, <code>items.-1.v</code> (last).
+ Without a history path the cube keeps the last 60 readings itself. Text values work too.
+ <b>Tiles</b>: <code>{"tiles": [{"label": "Mail", "value": 3, "unit": "", "status": "warn"}]}</code> (up to 4).
+ <b>List</b>: <code>{"items": [{"text": "CI failed: api", "status": "alert"}], "more": 2}</code> (up to 6).
+ <b>Image</b>: a baseline JPEG up to 160 KB, re-downloaded only when it changes; anything else goes through the hub's <code>/img?src=</code>.
+ <code>status</code> may be <code>ok</code>, <code>warn</code> or <code>alert</code>.
+ Home Assistant: URL <code>http://ha:8123/api/states/sensor.x</code>, value path <code>state</code>,
+ Authorization <code>Bearer &lt;long-lived token&gt;</code>.
+</div>
+</main>
+<template id="tpl"><div class="card">
+ <h2><span class="h"></span><select data-k="type">
+  <option value="value">Value + chart</option><option value="tiles">Tiles</option>
+  <option value="list">List</option><option value="image">Image</option></select></h2>
+ <div class="pick hide"><label>Pick from hub</label><select class="hubSel"><option value="">loading...</option></select></div>
+ <div class="row">
+  <div><label>Title (empty = from data)</label><input data-k="title" maxlength="40"></div>
+  <div><label>URL</label><input data-k="url" maxlength="320" placeholder="http://192.168.1.10:8199/m/demo"></div>
+ </div>
+ <div class="row t-value">
+  <div><label>Value path</label><input data-k="valuePath" placeholder="value"></div>
+  <div><label>History path (optional)</label><input data-k="historyPath" placeholder="history"></div>
+ </div>
+ <label>Authorization header (optional)</label><input data-k="auth" placeholder="Bearer ...">
+ <div class="row3">
+  <div class="t-value"><label>Unit (empty = from data)</label><input data-k="unit" maxlength="12"></div>
+  <div class="t-num"><label>Decimals</label><input data-k="decimals" type="number" min="0" max="4"></div>
+  <div><label>Refresh (s)</label><input data-k="every" type="number" min="5" max="86400"></div>
+ </div>
+ <div class="t-num"><label>Color (ok values)</label><input data-k="color" type="color"></div>
+ <div class="bar">
+  <button data-a="test">Test</button><button data-a="via" class="hide">Route through hub</button>
+  <button data-a="up">Move up</button><button class="danger" data-a="del">Remove</button>
+  <span class="live"></span>
+ </div>
+ <div class="msg"></div>
+</div></template>
+<script>
+const $=id=>document.getElementById(id);
+let S={name:'',rotate:10,brightness:200,hub:'',alertJump:false,screens:[]},ST={},CAT=null;
+const NUM=['decimals','every'];
+function blank(){return{type:'value',title:'',url:'',auth:'',valuePath:'value',historyPath:'',unit:'',decimals:1,every:60,color:'#00e676'}}
+function msg(el,t,ok){el.textContent=t;el.className='msg '+(ok===undefined?'':ok?'ok':'err')}
+async function api(path,body){
+ const r=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ const j=await r.json().catch(()=>({ok:false,error:'HTTP '+r.status}));
+ if(!r.ok&&j.ok===undefined)j.ok=false;return j}
+function hubBase(){return (S.hub||'').trim().replace(/\/+$/,'')}
+
+// The hub's catalog, read leniently: any object with a "url" is an entry.
+// Its type comes from "type", else from the list it sits in or the URL path.
+const KEYTYPE={metrics:'value',metric:'value',values:'value',tiles:'tiles',groups:'tiles',lists:'list',list:'list',images:'image',image:'image'};
+function typeOf(o,key){
+ const t=String(o.type||o.kind||'').toLowerCase();
+ if(['value','tiles','list','image'].includes(t))return t;
+ if(t==='metric')return'value';if(t==='group')return'tiles';
+ if(KEYTYPE[key])return KEYTYPE[key];
+ const u=String(o.url);return /\/tiles\//.test(u)?'tiles':/\/list\//.test(u)?'list':/\/img\b/.test(u)?'image':'value'}
+function walk(x,key,out){
+ if(Array.isArray(x)){x.forEach(v=>walk(v,key,out));return}
+ if(!x||typeof x!=='object')return;
+ if(typeof x.url==='string'){
+  let u=x.url;if(u.startsWith('/'))u=hubBase()+u;
+  out.push({url:u,type:typeOf(x,key),label:String(x.label||x.title||x.name||x.id||x.url)});return}
+ for(const k in x)walk(x[k],k,out)}
+async function loadCatalog(){
+ CAT=null;if(!hubBase())return;
+ try{const r=await fetch(hubBase()+'/api/catalog');const j=await r.json();const out=[];walk(j,'',out);CAT=out}
+ catch(e){CAT={error:'cannot read '+hubBase()+'/api/catalog'}}}
+function fillPicker(n,sc){
+ const box=n.querySelector('.pick'),sel=n.querySelector('.hubSel');
+ if(!hubBase()){box.classList.add('hide');return}
+ box.classList.remove('hide');sel.textContent='';
+ const add=(v,t)=>{const o=document.createElement('option');o.value=v;o.textContent=t;sel.appendChild(o)};
+ if(!CAT){add('','loading...');return}
+ if(CAT.error){add('',CAT.error);return}
+ const list=CAT.filter(e=>e.type===sc.type);
+ add('',list.length?'choose a '+sc.type+' source ('+list.length+')':'the hub has no '+sc.type+' sources');
+ list.forEach((e,i)=>add(String(CAT.indexOf(e)),e.label));
+ sel.onchange=()=>{const e=CAT[sel.value];if(!e)return;
+  sc.url=e.url;if(!sc.title)sc.title=e.label.slice(0,40);
+  if(sc.type==='value'){sc.valuePath='value';sc.historyPath='history'}draw()}}
+function showFor(n,sc){
+ const t=sc.type||'value';
+ n.querySelectorAll('.t-value').forEach(e=>e.classList.toggle('hide',t!=='value'));
+ n.querySelectorAll('.t-num').forEach(e=>e.classList.toggle('hide',t==='image'||t==='list'));
+ const via=n.querySelector('[data-a=via]');
+ via.classList.toggle('hide',!(t==='image'&&hubBase()&&sc.url&&!sc.url.startsWith(hubBase())))}
+function draw(){
+ const box=$('screens');box.textContent='';
+ S.screens.forEach((sc,i)=>{
+  const n=$('tpl').content.firstElementChild.cloneNode(true);
+  n.querySelector('.h').textContent='Screen '+(i+1);
+  n.querySelectorAll('[data-k]').forEach(inp=>{
+   const k=inp.dataset.k;inp.value=sc[k]??'';
+   inp.oninput=()=>{sc[k]=NUM.includes(k)?Number(inp.value):inp.value;
+    if(k==='type'){if(inp.value==='image'&&sc.every<300)sc.every=300;draw()}else if(k==='url')showFor(n,sc)}});
+  n.querySelector('[data-a=del]').onclick=()=>{S.screens.splice(i,1);draw()};
+  n.querySelector('[data-a=up]').onclick=()=>{if(i>0){[S.screens[i-1],S.screens[i]]=[S.screens[i],S.screens[i-1]];draw()}};
+  n.querySelector('[data-a=via]').onclick=()=>{sc.url=hubBase()+'/img?src='+encodeURIComponent(sc.url);draw()};
+  n.querySelector('[data-a=test]').onclick=async()=>{
+   const m=n.querySelector('.msg');msg(m,'fetching...');
+   const r=await api('/api/test',sc);
+   r.ok?msg(m,'OK: '+(r.summary||''),true):msg(m,r.error||'failed',false)};
+  n.dataset.i=i;showFor(n,sc);fillPicker(n,sc);box.appendChild(n)});
+ live()}
+function live(){
+ document.querySelectorAll('#screens .card').forEach(c=>{
+  const s=(ST.screens||[])[c.dataset.i],el=c.querySelector('.live');if(!s){el.textContent='';return}
+  el.className='live'+(s.error?' err':'');
+  el.textContent=s.error?s.error:s.age<0?'no data yet':'now: '+(s.summary||'')+' ('+s.age+'s ago)'})}
+async function status(){
+ try{ST=await api('/api/status');
+  $('title').textContent='Kublet · '+ST.name;
+  $('status').textContent=ST.mode==='setup'
+   ?'Setup mode: hotspot '+ST.ap+'. Enter your WiFi below.'
+   :ST.hostname+' · '+ST.ip+' · '+ST.ssid+' ('+ST.rssi+' dBm) · up '+Math.round(ST.uptime/60)+' min · v'+ST.version;
+  if(ST.sketch)$('fwInfo').textContent='Running v'+ST.version+', '+Math.round(ST.sketch/1024)+' KB. Room for a new build: '+Math.round(ST.otaFree/1024)+' KB. Use apps/kubelt/.pio/build/esp32dev/firmware.bin.';
+  $('manageInfo').textContent=ST.managed?'Feed: '+(ST.manage||'not checked yet'):'';
+  if(ST.mode==='setup'){$('wifiCard').style.borderColor='var(--acc)'}else if(!$('ssid').value){$('ssid').value=ST.ssid||''}
+  live()}catch(e){$('status').textContent='cube not reachable'}}
+async function load(){
+ S=await api('/api/settings');
+ $('name').value=S.name;$('rotate').value=S.rotate;$('brightness').value=S.brightness;
+ $('hub').value=S.hub||'';$('alertJump').checked=!!S.alertJump;$('managed').value=S.managed||'';draw();
+ loadCatalog().then(draw)}
+$('name').oninput=e=>S.name=e.target.value;
+$('rotate').oninput=e=>S.rotate=Number(e.target.value);
+$('brightness').oninput=e=>S.brightness=Number(e.target.value);
+$('hub').onchange=e=>{S.hub=e.target.value.trim();loadCatalog().then(draw)};
+$('alertJump').onchange=e=>S.alertJump=e.target.checked;
+$('managed').onchange=e=>S.managed=e.target.value.trim();
+$('add').onclick=()=>{if(S.screens.length>=6){msg($('msg'),'At most 6 screens',false);return}S.screens.push(blank());draw()};
+$('save').onclick=async()=>{
+ msg($('msg'),'saving...');const r=await api('/api/settings',S);
+ if(!r.ok){msg($('msg'),r.error,false);return}
+ if(r.restart){msg($('msg'),'Saved. Restarting as '+r.hostname+' ...',true);setTimeout(()=>location.href='http://'+r.hostname+'/',8000)}
+ else{msg($('msg'),'Saved.',true);setTimeout(status,1500)}};
+$('restart').onclick=async()=>{await api('/api/restart',{});msg($('msg'),'Restarting...',true)};
+$('scan').onclick=async()=>{
+ msg($('wifiMsg'),'scanning...');const nets=await api('/api/scan');const dl=$('nets');dl.textContent='';
+ (Array.isArray(nets)?nets:[]).forEach(n=>{const o=document.createElement('option');o.value=n.ssid;o.label=n.rssi+' dBm';dl.appendChild(o)});
+ msg($('wifiMsg'),(dl.children.length)+' network(s) found, pick one in the SSID field',true)};
+$('saveWifi').onclick=async()=>{
+ const r=await api('/api/wifi',{ssid:$('ssid').value,pw:$('pw').value});
+ r.ok?msg($('wifiMsg'),'Saved. The cube restarts and joins '+$('ssid').value+'.',true):msg($('wifiMsg'),r.error,false)};
+
+// Firmware upload to the cube's own /update endpoint (the same one tools/dev
+// uses). The cube restarts afterwards either way; a failed image leaves the
+// running firmware in place.
+$('fwGo').onclick=async()=>{
+ const f=$('fw').files[0],m=$('fwMsg'),bar=$('fwBar');
+ if(!f){msg(m,'Choose a firmware.bin first',false);return}
+ const head=new Uint8Array(await f.slice(0,1).arrayBuffer());
+ if(head[0]!==0xE9){msg(m,'This is not an ESP32 firmware image (.bin from the build folder)',false);return}
+ if(ST.otaFree&&f.size>ST.otaFree){msg(m,'Too large: '+Math.round(f.size/1024)+' KB, room for '+Math.round(ST.otaFree/1024)+' KB',false);return}
+ const before=ST.version,fd=new FormData();fd.append('filedata',f,f.name);
+ const x=new XMLHttpRequest();x.open('POST','/update');
+ bar.classList.remove('hide');bar.value=0;msg(m,'uploading...');
+ x.upload.onprogress=e=>{if(e.lengthComputable)bar.value=Math.round(e.loaded*100/e.total)};
+ const done=async(text)=>{
+  if(text==='FAIL'){msg(m,'The cube rejected the image and keeps its current firmware. Restarting...',false)}
+  else msg(m,'Uploaded. Waiting for the cube to restart...',true);
+  for(let i=0;i<30;i++){await new Promise(r=>setTimeout(r,2000));
+   try{const s=await api('/api/status');if(s.uptime<60){ST=s;
+    msg(m,text==='FAIL'?'Back on v'+s.version+' (update rejected)':'Done: running v'+s.version+(before&&before!==s.version?' (was v'+before+')':''),text!=='FAIL');
+    bar.classList.add('hide');status();return}}catch(e){}}
+  msg(m,'The cube did not come back yet. Check it in a minute.',false)};
+ x.onload=()=>done(x.responseText.trim());x.onerror=()=>done('');x.send(fd)};
+load().then(status);setInterval(status,5000);
+</script></body></html>

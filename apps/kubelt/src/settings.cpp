@@ -81,14 +81,32 @@ String hostnameFor(const String& name) {
   return out;
 }
 
+const char* typeName(ScreenType t) {
+  switch (t) {
+    case ScreenType::Tiles: return "tiles";
+    case ScreenType::List: return "list";
+    case ScreenType::Image: return "image";
+    default: return "value";
+  }
+}
+
 bool screenFromJson(JsonVariantConst v, ScreenCfg& c, String& err) {
   if (!v.is<JsonObjectConst>()) {
     err = "screen is not an object";
     return false;
   }
   c = ScreenCfg();
+  String type = v["type"] | "value";
+  if (type == "value") c.type = ScreenType::Value;
+  else if (type == "tiles") c.type = ScreenType::Tiles;
+  else if (type == "list") c.type = ScreenType::List;
+  else if (type == "image") c.type = ScreenType::Image;
+  else {
+    err = "unknown type '" + type + "'";
+    return false;
+  }
   c.title = clampStr(v["title"] | "", 40);
-  c.url = clampStr(v["url"] | "", 200);
+  c.url = clampStr(v["url"] | "", 320);  // room for <hub>/img?src=<encoded url>
   c.auth = clampStr(v["auth"] | "", 300);
   c.valuePath = clampStr(v["valuePath"] | "value", 80);
   c.historyPath = clampStr(v["historyPath"] | "", 80);
@@ -96,7 +114,8 @@ bool screenFromJson(JsonVariantConst v, ScreenCfg& c, String& err) {
   c.colorHex = clampStr(v["color"] | "#00e676", 7);
   c.color = hexToRgb565(c.colorHex);
   c.decimals = constrain((int)(v["decimals"] | 1), 0, 4);
-  c.everySec = constrain((long)(v["every"] | 60), 5L, 86400L);
+  long defEvery = c.type == ScreenType::Image ? 300 : 60;
+  c.everySec = constrain((long)(v["every"] | defEvery), 5L, 86400L);
 
   if (c.url.length() && !c.url.startsWith("http://") && !c.url.startsWith("https://")) {
     err = "URL must start with http:// or https://";
@@ -106,6 +125,7 @@ bool screenFromJson(JsonVariantConst v, ScreenCfg& c, String& err) {
 }
 
 void screenToJson(const ScreenCfg& c, JsonObject o) {
+  o["type"] = typeName(c.type);
   o["title"] = c.title;
   o["url"] = c.url;
   o["auth"] = c.auth;
@@ -129,6 +149,19 @@ bool fromJson(const String& json, Settings& s, String& err) {
   n.name = clampStr(doc["name"] | "", 24);
   n.rotateSec = constrain((int)(doc["rotate"] | 10), 0, 3600);
   n.brightness = constrain((int)(doc["brightness"] | 200), 10, 255);
+  n.hub = clampStr(doc["hub"] | "", 100);
+  while (n.hub.endsWith("/")) n.hub.remove(n.hub.length() - 1);
+  if (n.hub.length() && !n.hub.startsWith("http://") && !n.hub.startsWith("https://")) {
+    err = "hub URL must start with http:// or https://";
+    return false;
+  }
+  n.alertJump = doc["alertJump"] | false;
+  n.managed = clampStr(doc["managed"] | "", 200);
+  while (n.managed.endsWith("/")) n.managed.remove(n.managed.length() - 1);
+  if (n.managed.length() && !n.managed.startsWith("http://") && !n.managed.startsWith("https://")) {
+    err = "managed URL must start with https:// (or http:// on the LAN)";
+    return false;
+  }
 
   JsonArrayConst arr = doc["screens"].as<JsonArrayConst>();
   for (JsonVariantConst v : arr) {
@@ -156,6 +189,9 @@ String toJson(const Settings& s) {
   doc["name"] = s.name;
   doc["rotate"] = s.rotateSec;
   doc["brightness"] = s.brightness;
+  doc["hub"] = s.hub;
+  doc["alertJump"] = s.alertJump;
+  doc["managed"] = s.managed;
   JsonArray arr = doc["screens"].to<JsonArray>();
   for (uint8_t i = 0; i < s.count; i++) {
     screenToJson(s.screens[i], arr.add<JsonObject>());
@@ -185,6 +221,16 @@ void load(Settings& s) {
   Serial.printf("Settings: defaults for '%s' (%u screen(s))\n", s.name.c_str(), s.count);
 }
 
+String loadManaged() {
+  Preferences p;
+  String url;
+  if (p.begin(NS, true)) {
+    if (p.isKey("managed")) url = p.getString("managed", "");
+    p.end();
+  }
+  return url;
+}
+
 bool save(const Settings& s, String& err) {
   String json = toJson(s);
   if (json.length() > CFG_MAX_BYTES) {
@@ -197,6 +243,8 @@ bool save(const Settings& s, String& err) {
     return false;
   }
   size_t written = p.putString(KEY, json);
+  String had = p.isKey("managed") ? p.getString("managed", "") : String();
+  if (had != s.managed) p.putString("managed", s.managed);
   p.end();
   if (written != json.length()) {
     err = "NVS write failed";

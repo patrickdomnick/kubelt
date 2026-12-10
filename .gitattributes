@@ -1,0 +1,5 @@
+# Scripts run on Linux (NAS, containers) must keep LF line endings on Windows checkouts too.
+*.sh        text eol=lf
+Dockerfile  text eol=lf
+tools/dev   text eol=lf
+server/run  text eol=lf

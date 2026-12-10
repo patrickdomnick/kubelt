@@ -5,7 +5,9 @@
 #include <WiFi.h>
 
 #include "app.h"
-#include "page.h"
+#include "image.h"
+#include "manage.h"
+#include "page_gz.h"  // generated from page/index.html by gen_page.py
 
 namespace {
 
@@ -28,9 +30,54 @@ void sendError(int code, const String& msg) {
   sendJson(code, doc);
 }
 
+const char* STATUS_NAMES[] = {"", "ok", "warn", "alert"};
+
+// One line describing what a screen currently shows, for the page.
+String summarize(const ScreenCfg& c, const ScreenState& st) {
+  if (!st.hasValue) return "";
+  String s;
+  switch (c.type) {
+    case ScreenType::Tiles:
+      for (int i = 0; i < st.tileCount; i++) {
+        if (i) s += " | ";
+        s += st.tiles[i].label + " " + st.tiles[i].value + st.tiles[i].unit;
+      }
+      if (!st.tileCount) s = "no tiles";
+      break;
+    case ScreenType::List:
+      s = String(st.lineCount) + " line(s)";
+      if (st.lineCount) s += ": " + st.lines[0].text;
+      if (st.more) s += " (+" + String(st.more) + " more)";
+      break;
+    case ScreenType::Image:
+      s = String(st.imageW) + "x" + String(st.imageH) + " JPEG";
+      if (st.imageBytes) s += ", " + String(st.imageBytes / 1024) + " KB";
+      break;
+    default:
+      s = st.text.length() ? st.text : formatNumber(st.value, c.decimals);
+      if (!st.text.length()) s += c.unit.length() ? c.unit : st.unit;
+      break;
+  }
+  if (st.status != ST_NONE) s += String(" [") + STATUS_NAMES[st.status] + "]";
+  return s;
+}
+
+// State-changing requests: refuse those a page on another site sends from a
+// browser on the LAN (the cube's own page and tools/dev pass).
+WebServer::THandlerFunction sameOrigin(WebServer::THandlerFunction h) {
+  return [h]() {
+    if (OTAServer::foreignOrigin()) {
+      sendError(403, "cross-site request refused");
+      return;
+    }
+    h();
+  };
+}
+
 void handlePage() {
   srv().sendHeader("Cache-Control", "no-store");
-  srv().send_P(200, "text/html", PAGE_HTML);
+  srv().sendHeader("Content-Encoding", "gzip");
+  srv().send_P(200, "text/html", (const char*)PAGE_GZ, PAGE_GZ_LEN);
 }
 
 void handleStatus() {
@@ -42,6 +89,12 @@ void handleStatus() {
   doc["uptime"] = millis() / 1000;
   doc["heap"] = ESP.getFreeHeap();
   doc["current"] = current;
+  // Firmware size and room for the next WiFi update (one OTA slot).
+  doc["sketch"] = sketchBytes;
+  doc["otaFree"] = otaSlotBytes;
+  // Managed feed: where settings and firmware come from, and the last check.
+  doc["managed"] = cfg.managed;
+  if (cfg.managed.length()) doc["manage"] = manage::status();
   if (mode == Mode::Portal) {
     doc["ip"] = WiFi.softAPIP().toString();
     doc["ap"] = apName;
@@ -51,13 +104,20 @@ void handleStatus() {
     doc["rssi"] = WiFi.RSSI();
   }
   JsonArray arr = doc["screens"].to<JsonArray>();
-  for (int i = 0; i < cfg.count; i++) {
-    JsonObject o = arr.add<JsonObject>();
-    const ScreenState& st = states[i];
-    if (st.hasValue) o["value"] = st.value;
-    o["points"] = st.histCount;
-    o["error"] = st.error;
-    o["age"] = st.hasValue ? (long)((millis() - st.lastSuccess) / 1000) : -1;
+  {
+    DataLock lock;
+    for (int i = 0; i < cfg.count; i++) {
+      JsonObject o = arr.add<JsonObject>();
+      const ScreenState& st = states[i];
+      o["type"] = settings::typeName(cfg.screens[i].type);
+      o["summary"] = summarize(cfg.screens[i], st);
+      if (st.hasValue && cfg.screens[i].type == ScreenType::Value && !st.text.length()) {
+        o["value"] = st.value;
+      }
+      o["points"] = st.histCount;
+      o["error"] = st.error;
+      o["age"] = st.hasValue ? (long)((millis() - st.lastSuccess) / 1000) : -1;
+    }
   }
   sendJson(200, doc);
 }
@@ -108,14 +168,23 @@ void handleTest() {
     sendError(400, err);
     return;
   }
+  JsonDocument doc;
+  if (sc.type == ScreenType::Image) {
+    String summary;
+    bool ok = image::test(sc, summary, err);
+    doc["ok"] = ok;
+    if (ok) doc["summary"] = summary;
+    else doc["error"] = err;
+    sendJson(200, doc);
+    return;
+  }
   ScreenState* st = new ScreenState();
   bool ok = fetchScreen(sc, *st);
-  JsonDocument doc;
   doc["ok"] = ok;
   if (ok) {
-    doc["value"] = st->value;
-    doc["points"] = st->histCount;
-    doc["unit"] = sc.unit.length() ? sc.unit : st->unit;
+    String summary = summarize(sc, *st);
+    if (sc.type == ScreenType::Value) summary += ", " + String(st->histCount) + " chart point(s)";
+    doc["summary"] = summary;
   } else {
     doc["error"] = st->error;
   }
@@ -208,11 +277,15 @@ void registerRoutes() {
   s.on("/", HTTP_GET, handlePage);
   s.on("/api/status", HTTP_GET, handleStatus);
   s.on("/api/settings", HTTP_GET, handleGetSettings);
-  s.on("/api/settings", HTTP_POST, handlePostSettings);
-  s.on("/api/test", HTTP_POST, handleTest);
+  s.on("/api/settings", HTTP_POST, sameOrigin(handlePostSettings));
+  s.on("/api/test", HTTP_POST, sameOrigin(handleTest));
   s.on("/api/scan", HTTP_GET, handleScan);
-  s.on("/api/wifi", HTTP_POST, handleWifi);
-  s.on("/api/restart", HTTP_POST, handleRestart);
+  s.on("/api/wifi", HTTP_POST, sameOrigin(handleWifi));
+  s.on("/api/restart", HTTP_POST, sameOrigin(handleRestart));
+  // OTAServer's /gif keeps a 96 KB upload in heap until the app collects it.
+  // kubelt never plays pushed GIFs, so refuse them instead of leaking memory
+  // that a later firmware update would need. (First registered route wins.)
+  s.on("/gif", HTTP_POST, []() { srv().send(410, "text/plain", "kubelt does not show pushed GIFs"); });
   s.onNotFound(handleNotFound);
 }
 

@@ -91,13 +91,120 @@ String ago(unsigned long ms) {
   return String(s / 3600) + "h ago";
 }
 
-String fmt(float v, int decimals) {
-  if (isnan(v) || isinf(v)) return "--";
-  float half = 0.5f * powf(10, -decimals);
-  if (fabsf(v) < half) v = 0;  // no "-0.0"
-  char buf[24];
-  dtostrf(v, 0, decimals, buf);
-  return String(buf);
+String fmt(float v, int decimals) { return formatNumber(v, decimals); }
+
+const uint16_t AMBER = 0xFD20;
+const uint16_t TILE_BG = 0x18E3;
+
+uint16_t statusColor(uint8_t status, uint16_t okColor) {
+  if (status == ST_ALERT) return RED;
+  if (status == ST_WARN) return AMBER;
+  return okColor;
+}
+
+String clip(String s, const tftfont_t& f, int maxW) {
+  while (s.length() > 1 && textWidth(s, f) > maxW) s.remove(s.length() - 1);
+  return s;
+}
+
+// Title, page counter and a status dot; returns nothing, draws into frame.
+void header(const ScreenCfg& cfg, const ScreenState& st, int index, int count) {
+  bool stale = st.hasValue && millis() - st.lastSuccess > cfg.everySec * 3000UL;
+  String title = cfg.title.length() ? cfg.title : st.title;
+  if (!title.length()) title = String("Screen ") + (index + 1);
+  title = render::displayText(title);
+  int right = 232;
+  uint16_t dot = st.error.length() ? RED
+                 : (stale || !st.hasValue) ? GRAY
+                 : statusColor(st.status, OK_GREEN);
+  frame->fillCircle(right - 3, 15, 4, dot);
+  right -= 14;
+  if (count > 1) {
+    String page = String(index + 1) + "/" + count;
+    int w = textWidth(page, Arial_12);
+    drawStr(page, Arial_12, GRAY, right - w, 9);
+    right -= w + 8;
+  }
+  drawStr(clip(title, Arial_16_Bold, right - 10), Arial_16_Bold, LIGHT, 10, 8);
+}
+
+// No data yet: the error or a loading hint in the middle of the screen.
+bool waiting(const ScreenState& st) {
+  if (st.hasValue) return false;
+  String s = st.error.length() ? render::displayText(st.error) : String(st.attempted ? "no data yet" : "loading...");
+  uint16_t c = st.error.length() ? RED : GRAY;
+  // Errors can be long: wrap them over up to three lines.
+  int y = 100;
+  while (s.length() && y < 180) {
+    int cut = s.length();
+    while (cut > 1 && textWidth(s.substring(0, cut), Arial_14) > 220) cut--;
+    if (cut < (int)s.length()) {
+      int sp = s.lastIndexOf(' ', cut);
+      if (sp > 0) cut = sp;
+    }
+    drawCentered(s.substring(0, cut), Arial_14, c, y);
+    s = s.substring(cut);
+    s.trim();
+    y += 22;
+  }
+  return true;
+}
+
+const tftfont_t* fitFont(const String& s, int maxW, const tftfont_t* const* fonts, int n) {
+  for (int i = 0; i < n; i++) {
+    if (textWidth(s, *fonts[i]) <= maxW) return fonts[i];
+  }
+  return fonts[n - 1];
+}
+
+void tilesBody(const ScreenCfg& cfg, const ScreenState& st) {
+  int n = st.tileCount;
+  if (n == 0) {
+    drawCentered("no tiles in the data", Arial_14, GRAY, 112);
+    return;
+  }
+  static const tftfont_t* sizes[] = {&Arial_40_Bold, &Arial_32_Bold, &Arial_28_Bold, &Arial_20_Bold};
+  int rows = (n + 1) / 2;
+  const int top = 34, gap = 6;
+  int rowH = (240 - top - 4 - (rows - 1) * gap) / rows;
+  for (int k = 0; k < n; k++) {
+    const Tile& t = st.tiles[k];
+    bool full = (n % 2 == 1) && k == n - 1;
+    int x = 6 + (full ? 0 : (k % 2) * 117);
+    int w = full ? 228 : 111;
+    int y = top + (k / 2) * (rowH + gap);
+    frame->fillRoundRect(x, y, w, rowH, 8, TILE_BG);
+    String label = render::displayText(t.label);
+    if (label.length()) drawStr(clip(label, Arial_12, w - 14), Arial_12, LIGHT, x + 7, y + 6);
+
+    String val = render::displayText(t.value);
+    String unit = render::displayText(t.unit);
+    int unitW = unit.length() ? textWidth(unit, Arial_12) + 3 : 0;
+    const tftfont_t* f = fitFont(val, w - 12 - unitW, sizes, 4);
+    val = clip(val, *f, w - 12 - unitW);
+    int vw = textWidth(val, *f);
+    int capH = f->cap_height;
+    int vx = x + (w - vw - unitW) / 2;
+    int vy = y + 18 + (rowH - 18 - capH) / 2;
+    drawStr(val, *f, statusColor(t.status, cfg.color), vx, vy);
+    if (unitW) drawStr(unit, Arial_12, GRAY, vx + vw + 3, vy + capH - 12);
+  }
+}
+
+void listBody(const ScreenState& st) {
+  if (st.lineCount == 0) {
+    drawCentered("All clear", Arial_20_Bold, OK_GREEN, 104);
+    return;
+  }
+  int y = 40;
+  for (int i = 0; i < st.lineCount; i++) {
+    const Line& l = st.lines[i];
+    uint16_t c = l.status == ST_NONE ? GRAY : statusColor(l.status, OK_GREEN);
+    frame->fillCircle(14, y + 8, l.status == ST_NONE ? 2 : 4, c);
+    drawStr(clip(render::displayText(l.text), Arial_14, 204), Arial_14, LIGHT, 26, y);
+    y += 30;
+  }
+  if (st.more) drawStr("+" + String(st.more) + " more", Arial_12, GRAY, 26, y);
 }
 
 void chart(const ScreenState& st, uint16_t color, int decimals) {
@@ -219,66 +326,68 @@ void setBrightness(uint8_t level) {
 #endif
 }
 
+TFT_eSPI& tft() { return g->tft; }
+
+void valueBody(const ScreenCfg& cfg, const ScreenState& st);
+
 void screen(const ScreenCfg& cfg, const ScreenState& st, int index, int count) {
   frame->fillSprite(TFT_BLACK);
+  header(cfg, st, index, count);
+  if (cfg.type == ScreenType::Tiles) {
+    if (!waiting(st)) tilesBody(cfg, st);
+  } else if (cfg.type == ScreenType::List) {
+    if (!waiting(st)) listBody(st);
+  } else if (cfg.type == ScreenType::Image) {
+    waiting(st);  // the picture itself is drawn by image::draw()
+  } else {
+    valueBody(cfg, st);
+  }
+  frame->pushSprite(0, 0);
+}
+
+void valueBody(const ScreenCfg& cfg, const ScreenState& st) {
   unsigned long now = millis();
   bool stale = st.hasValue && now - st.lastSuccess > cfg.everySec * 3000UL;
+  uint16_t okColor = st.hasValue && !stale ? statusColor(st.status, cfg.color) : GRAY;
+  // No Arial_72_Bold: its 24 KB are worth more as room for WiFi updates.
+  static const tftfont_t* sizes[] = {&Arial_60_Bold, &Arial_48_Bold,
+                                     &Arial_40_Bold, &Arial_32_Bold, &Arial_28_Bold, &Arial_20_Bold};
 
-  // Header: title, page counter, status dot
-  String title = displayText(cfg.title.length() ? cfg.title : String("Screen ") + (index + 1));
-  int right = 232;
-  uint16_t dot = st.error.length() ? RED : (stale || !st.hasValue ? GRAY : OK_GREEN);
-  frame->fillCircle(right - 3, 15, 4, dot);
-  right -= 14;
-  if (count > 1) {
-    String page = String(index + 1) + "/" + count;
-    int w = textWidth(page, Arial_12);
-    drawStr(page, Arial_12, GRAY, right - w, 9);
-    right -= w + 8;
+  if (st.hasValue && st.text.length()) {
+    // A text value ("All OK", "Online") in the largest font that fits.
+    String txt = displayText(st.text);
+    const tftfont_t* f = fitFont(txt, 224, sizes, 6);
+    txt = clip(txt, *f, 224);
+    int capH = f->cap_height;
+    drawCentered(txt, *f, okColor, 40 + (56 - capH) / 2);
+  } else {
+    // Value + unit, in the largest font that fits
+    String unit = displayText(cfg.unit.length() ? cfg.unit : st.unit);
+    String val = st.hasValue ? fmt(st.value, cfg.decimals) : String("--");
+    int unitW = unit.length() ? textWidth(unit, Arial_20) + 6 : 0;
+    const tftfont_t* vf = fitFont(val, 224 - unitW, sizes, 6);
+    int valW = textWidth(val, *vf);
+    int x = (240 - valW - unitW) / 2;
+    int capH = vf->cap_height;
+    int valY = 40 + (56 - capH) / 2;
+    drawStr(val, *vf, okColor, x, valY);
+    if (unitW) drawStr(unit, Arial_20, LIGHT, x + valW + 6, valY + capH - 16);
   }
-  while (title.length() > 1 && textWidth(title, Arial_16_Bold) > right - 10) {
-    title.remove(title.length() - 1);
-  }
-  drawStr(title, Arial_16_Bold, LIGHT, 10, 8);
-
-  // Value + unit, in the largest font that fits
-  String unit = displayText(cfg.unit.length() ? cfg.unit : st.unit);
-  String val = st.hasValue ? fmt(st.value, cfg.decimals) : String("--");
-  static const tftfont_t* sizes[] = {&Arial_72_Bold, &Arial_60_Bold, &Arial_48_Bold,
-                                     &Arial_40_Bold, &Arial_32_Bold, &Arial_28_Bold};
-  int unitW = unit.length() ? textWidth(unit, Arial_20) + 6 : 0;
-  const tftfont_t* vf = sizes[5];
-  for (const tftfont_t* f : sizes) {
-    if (textWidth(val, *f) + unitW <= 224) {
-      vf = f;
-      break;
-    }
-  }
-  int valW = textWidth(val, *vf);
-  int x = (240 - valW - unitW) / 2;
-  g->tft.setTTFFont(*vf);
-  int capH = vf->cap_height;
-  int valY = 40 + (56 - capH) / 2;
-  uint16_t valColor = st.hasValue && !stale ? cfg.color : GRAY;
-  drawStr(val, *vf, valColor, x, valY);
-  if (unitW) drawStr(unit, Arial_20, LIGHT, x + valW + 6, valY + capH - 16);
 
   // Status line
   String status;
-  uint16_t statusColor = GRAY;
+  uint16_t lineColor = GRAY;
   if (st.error.length()) {
     status = displayText(st.error);
-    statusColor = RED;
+    lineColor = RED;
   } else if (st.hasValue) {
     status = "updated " + ago(now - st.lastSuccess);
   } else {
     status = st.attempted ? "no data yet" : "loading...";
   }
-  while (status.length() > 1 && textWidth(status, Arial_12) > 224) status.remove(status.length() - 1);
-  drawCentered(status, Arial_12, statusColor, 108);
+  drawCentered(clip(status, Arial_12, 224), Arial_12, lineColor, 108);
 
   chart(st, cfg.color, cfg.decimals);
-  frame->pushSprite(0, 0);
 }
 
 void message(const String& title, const String* lines, int n, uint16_t titleColor) {

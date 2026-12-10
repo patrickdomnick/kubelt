@@ -15,8 +15,9 @@ CLI tools for building, flashing, deploying, and emulating Kublet ESP32 apps.
 
 | Command | Description |
 |---|---|
-| `build <app>` | Build/compile firmware for an app |
-| `deploy <app>` | Build and OTA-deploy to a device |
+| `build <app>` | Build/compile firmware for an app; fails if the image is over the `; kublet-max-size = N` limit in its `platformio.ini` (default: the 1280 KB OTA slot; kubelt sets 1,280,000) |
+| `deploy <app> [device]` | Build and OTA-deploy to a device; `--all` updates every registered cube in turn and stops at the first failure |
+| `publish [app] [--channel C]` | Build and put the firmware on a feed channel in the hub's shared folder (`--to` or `KUBE_FAMILY_DIR` in `tools/.env`); managed cubes on that channel install it. Default channel `test`; `--channel stable --from test` promotes |
 | `config <device> [key=value...]` | Read or write device app config over WiFi |
 | `sync <source> [targets...]` | Copy kubelt screens/settings to other cubes (names kept; `--save`, `--dry-run`) |
 | `backup [--name N]` | Dump the full 4 MB flash over USB |
