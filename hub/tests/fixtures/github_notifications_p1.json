@@ -1,0 +1,8 @@
+[
+  {"id": "1", "unread": true, "reason": "review_requested",
+   "subject": {"title": "Add tiles screen", "type": "PullRequest"},
+   "repository": {"name": "kublet-apps", "full_name": "someone/kublet-apps"}},
+  {"id": "2", "unread": true, "reason": "subscribed",
+   "subject": {"title": "Release v1.2", "type": "Release"},
+   "repository": {"name": "tools", "full_name": "someone/tools"}}
+]

@@ -1,0 +1,6 @@
+{"offset": 0, "limit": 200, "count": 3, "totalCount": 3,
+ "data": [
+  {"id": "d1", "name": "UDM Pro", "model": "UDM Pro", "macAddress": "f4:e2:00:00:00:01", "ipAddress": "192.168.1.1", "state": "ONLINE", "features": ["switching"], "interfaces": ["ports"]},
+  {"id": "d2", "name": "AP Living", "model": "U6 Lite", "macAddress": "f4:e2:00:00:00:02", "ipAddress": "192.168.1.2", "state": "ONLINE", "features": ["accessPoint"], "interfaces": ["radios"]},
+  {"id": "d3", "name": "AP Garden", "model": "U6 Mesh", "macAddress": "f4:e2:00:00:00:03", "ipAddress": "192.168.1.3", "state": "OFFLINE", "features": ["accessPoint"], "interfaces": ["radios"]}
+ ]}

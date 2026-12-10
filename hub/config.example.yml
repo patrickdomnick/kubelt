@@ -1,0 +1,78 @@
+# kublet-hub configuration. Copy to config.yml (next to compose.yml) and edit.
+# Secrets never go here: they come from .env (see .env.example).
+# Remove or comment out a source to turn it off (or set enabled: false).
+
+hub:
+  port: 8199
+  # Base for the cube URLs in /api/catalog. Default: whatever host you opened the page with.
+  public_url: http://192.168.1.10:8199
+  image_cache_seconds: 600        # /img keeps fetched images this long
+
+sources:
+  github:
+    interval: 120
+    repos:                          # failed workflow runs in the last 24 h
+      - your-user/kublet-apps
+    projects:                       # Projects v2 issue counts per status column -> /tiles/github.<name>
+      - name: board
+        owner: your-user
+        owner_type: user            # or org
+        number: 1
+        # field: Status             # the single-select field to group by
+        # columns: [Todo, In Progress, Done]   # max 4; default: the field's first 4 options
+        # include: [Issue]          # also PullRequest, DraftIssue
+
+  unifi:
+    url: https://192.168.1.1        # UniFi OS console (UDM, Cloud Key, UCG...)
+    site: default
+    verify_tls: false               # consoles use a self-signed certificate
+    interval: 30
+
+  synology:
+    url: http://127.0.0.1:5000      # the hub runs on the NAS itself
+    interval: 60
+
+  gmail:
+    interval: 120
+
+  outlook:
+    interval: 120
+    # tenant: consumers             # personal Outlook.com accounts
+
+  matter:
+    url: ws://127.0.0.1:5580/ws     # the matter-server container
+    nodes:                          # optional: node id -> label (changes the metric id)
+      # 5: desk-plug
+      # "8/2": hall-lamp            # one endpoint of a bridge: "node/endpoint"
+
+# Per-metric settings. Keys are metric ids from /api/catalog, or globs.
+#   label, unit       override what the cube shows
+#   warn, alert       thresholds; high values are bad...
+#   below: true       ...unless low values are bad
+#   hidden: true      leave it out of the catalog and status page
+metrics:
+  github.notifications: {label: GitHub, warn: 5, alert: 20}
+  gmail.unread: {label: Gmail, warn: 10, alert: 50}
+  outlook.unread: {label: Outlook, warn: 10, alert: 50}
+  "synology.*.free_pct": {warn: 20, alert: 10, below: true}
+  synology.cpu: {warn: 70, alert: 90}
+  synology.ram: {warn: 80, alert: 95}
+  unifi.wan.latency: {warn: 50, alert: 150}
+  # matter.desk-plug.power: {label: Desk, warn: 500, alert: 1500}
+
+# Tile groups for /tiles/<name> (max 4 metrics each). Sources also make their own:
+# synology, github.<project>, matter.<node>.
+groups:
+  network:
+    title: Network
+    metrics: [unifi.wan.down, unifi.wan.up, unifi.clients, unifi.devices.offline]
+  inbox:
+    title: Inbox
+    metrics: [gmail.unread, outlook.unread, github.notifications]
+  # climate:
+  #   title: Climate
+  #   metrics: [matter.balcony.temperature, matter.balcony.humidity]
+
+# Rename list titles shown on the cube.
+lists:
+  github.failed_runs: {title: CI failures}

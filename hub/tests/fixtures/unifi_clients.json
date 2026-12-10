@@ -1,0 +1,8 @@
+{"offset": 0, "limit": 200, "count": 5, "totalCount": 5,
+ "data": [
+  {"type": "WIRELESS", "id": "c1", "name": "iPhone", "connectedAt": "2026-12-10T06:00:00Z", "ipAddress": "192.168.1.20", "macAddress": "aa:bb:cc:00:00:01"},
+  {"type": "WIRELESS", "id": "c2", "name": "kublet-office", "ipAddress": "192.168.1.31", "macAddress": "aa:bb:cc:00:00:02"},
+  {"type": "WIRELESS", "id": "c3", "name": "kublet-kitchen", "ipAddress": "192.168.1.32", "macAddress": "aa:bb:cc:00:00:03"},
+  {"type": "WIRED", "id": "c4", "name": "nas", "ipAddress": "192.168.1.10", "macAddress": "aa:bb:cc:00:00:04"},
+  {"type": "VPN", "id": "c5", "name": "laptop-vpn", "ipAddress": "192.168.2.2"}
+ ]}

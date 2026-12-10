@@ -1,0 +1,6 @@
+{"meta": {"rc": "ok"}, "data": [
+  {"_id": "i1", "inner_alert_signature": "ET SCAN Suspicious inbound to mySQL port 3306", "inner_alert_severity": 2,
+   "src_ip": "198.51.100.23", "dest_ip": "203.0.113.7", "catname": "Attempted Information Leak", "timestamp": 1765346400000},
+  {"_id": "i2", "inner_alert_signature": "ET EXPLOIT Possible CVE-2021-44228 Log4j RCE attempt", "inner_alert_severity": 1,
+   "src_ip": "198.51.100.99", "dest_ip": "203.0.113.7", "catname": "Attempted Administrator Privilege Gain", "timestamp": 1765350000000}
+]}

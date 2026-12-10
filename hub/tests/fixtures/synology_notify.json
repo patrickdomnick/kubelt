@@ -1,0 +1,4 @@
+{"data": {"items": [
+  {"className": "SYNO.SDS.StorageManager", "title": "Storage Manager", "msg": ["Drive 2 SMART status is warning"], "level": "warning", "time": 1765340000},
+  {"className": "SYNO.SDS.PkgManApp", "title": "Package Center", "msg": "Container Manager has an update", "level": "info", "time": 1765330000}
+], "total": 2, "newestMsgTime": 1765340000}, "success": true}

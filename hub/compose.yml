@@ -1,0 +1,99 @@
+# Synology Container Manager project for kublet-hub.
+# Put this folder (the repo's hub/) on the NAS, add config.yml and .env next to this file, then
+# create the project from it. See README.md.
+#
+# Everything specific to your NAS comes from .env (gitignored), with the defaults shown here:
+#   HUB_DIR          this folder on the NAS                 /volume1/docker/kublet-hub
+#   FAMILY_DIR       the shared folder for photos/feeds     /volume1/kube-family
+#   FRAME_STATE_DIR  the frame's writable state folder      /volume1/docker/kublet-frame/state
+#   FRAME_PORT       localhost port the reverse proxy uses  8200
+#   FRAME_SUBNET     the frame's bridge subnet              172.30.99.0/24 (keep in step with nas/frame-egress.sh)
+#   KUBLET_HUB_IMAGE / KUBLET_FRAME_IMAGE                   the images built by GitHub Actions
+#   TZ                                                      UTC
+# The hub's own port (8199) is hub.port in config.yml.
+#
+# Two instances of one image source:
+#   kublet-hub    KUBLET_MODE=home   LAN only, has every API key, renders photos, /admin
+#   kublet-frame  KUBLET_MODE=frame  reached from the internet through the DSM reverse proxy;
+#                                    no secrets, no outbound network, read-only, pre-rendered files only
+#
+# To build the images on the NAS instead of pulling them, add compose.build.yml:
+#   docker compose -f compose.yml -f compose.build.yml up -d --build
+services:
+  kublet-hub:
+    image: ${KUBLET_HUB_IMAGE:-ghcr.io/patrickdomnick/kubelt-hub:latest}
+    container_name: kublet-hub
+    network_mode: host          # cubes reach it at http://<nas-ip>:<hub.port>
+    restart: unless-stopped
+    env_file: .env              # secrets you create yourself; see .env.example
+    environment:
+      TZ: ${TZ:-UTC}
+      KUBLET_MODE: home
+      KUBE_FAMILY_DIR: /kube-family
+      KUBLET_FRAME_STATE_DIR: /frame-state
+    volumes:
+      - ${HUB_DIR:-/volume1/docker/kublet-hub}/config.yml:/config/config.yml:ro
+      - ${HUB_DIR:-/volume1/docker/kublet-hub}/data:/data
+      - ${FAMILY_DIR:-/volume1/kube-family}:/kube-family                          # photos, messages, published/
+      - ${FRAME_STATE_DIR:-/volume1/docker/kublet-frame/state}:/frame-state:ro    # the frame's "last seen"
+    depends_on:
+      - matter-server
+
+  # Second Matter controller next to Apple Home (multi-admin). Only the hub talks to it, so its
+  # websocket API (port 5580, no auth) listens on localhost only.
+  matter-server:
+    image: ghcr.io/home-assistant-libs/python-matter-server:stable
+    container_name: matter-server
+    network_mode: host          # Matter needs mDNS and IPv6 on the LAN
+    restart: unless-stopped
+    security_opt:
+      - apparmor=unconfined
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ${HUB_DIR:-/volume1/docker/kublet-hub}/matter:/data
+    command: >-
+      --storage-path /data
+      --paa-root-cert-dir /data/credentials
+      --listen-address 127.0.0.1
+
+  # The internet-facing frame. Deliberately NO env_file: it never sees a secret. Only the public
+  # address is passed in (compose reads KUBLET_PUBLIC_URL from .env for this substitution only).
+  kublet-frame:
+    image: ${KUBLET_FRAME_IMAGE:-ghcr.io/patrickdomnick/kubelt-frame:latest}
+    container_name: kublet-frame
+    restart: unless-stopped
+    read_only: true
+    user: "65532"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=8m,mode=1777
+    mem_limit: 128m
+    pids_limit: 64
+    cpus: 0.5
+    environment:
+      KUBLET_MODE: frame
+      KUBLET_PUBLIC_URL: ${KUBLET_PUBLIC_URL:?set KUBLET_PUBLIC_URL=https://<name>.synology.me in .env}
+      TZ: ${TZ:-UTC}
+    ports:
+      - "127.0.0.1:${FRAME_PORT:-8200}:8200"   # only the DSM reverse proxy on this NAS can reach it
+    networks:
+      - kube-frame
+    volumes:
+      - ${FAMILY_DIR:-/volume1/kube-family}/published:/feed:ro
+      - ${FRAME_STATE_DIR:-/volume1/docker/kublet-frame/state}:/state
+
+networks:
+  # Own bridge for the frame. nas/frame-egress.sh (DSM boot task) drops every NEW connection
+  # that starts from this subnet, so a compromised frame cannot reach the LAN or the internet.
+  kube-frame:
+    name: kube-frame
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br-kube-frame
+      com.docker.network.bridge.enable_icc: "false"
+    ipam:
+      config:
+        - subnet: ${FRAME_SUBNET:-172.30.99.0/24}

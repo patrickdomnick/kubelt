@@ -1,0 +1,6 @@
+{"data": {
+  "cpu": {"15min_load": 32, "1min_load": 40, "5min_load": 36, "device": "System", "other_load": 1, "system_load": 4, "user_load": 7},
+  "memory": {"avail_real": 512000, "avail_swap": 2000000, "buffer": 10000, "cached": 1200000, "device": "Memory",
+             "memory_size": 4194304, "real_usage": 42, "si_disk": 0, "so_disk": 0, "swap_usage": 1, "total_real": 3900000, "total_swap": 2000000},
+  "time": 1765350000
+}, "success": true}

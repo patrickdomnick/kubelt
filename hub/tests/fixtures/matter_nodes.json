@@ -1,0 +1,34 @@
+[
+  {"node_id": 1, "available": true, "is_bridge": false,
+   "attributes": {
+     "0/40/1": "Eve Systems", "0/40/3": "Eve Weather", "0/40/5": "Balcony",
+     "1/29/0": [{"0": 770, "1": 1}],
+     "1/1026/0": 2153,
+     "2/1029/0": 5520
+   }},
+  {"node_id": 2, "available": true, "is_bridge": false,
+   "attributes": {
+     "0/40/1": "Eve Systems", "0/40/3": "Eve Energy", "0/40/5": "",
+     "1/6/0": true,
+     "1/319486977/319422474": 54.25,
+     "1/319486977/319422475": 12.5,
+     "1/319486977/319422472": 231.0,
+     "1/319486977/319422473": 0.24
+   }},
+  {"node_id": 3, "available": false, "is_bridge": false,
+   "attributes": {
+     "0/40/3": "Smart Plug Mini",
+     "1/6/0": false,
+     "1/144/8": 1520000,
+     "1/144/4": 229800,
+     "1/144/5": 6610,
+     "1/145/1": {"0": 3250000000, "1": null, "2": null, "3": null, "4": null},
+     "1/319486977/319422474": 999.0
+   }},
+  {"node_id": 4, "available": true, "is_bridge": true,
+   "attributes": {
+     "0/40/3": "Hue Bridge",
+     "3/57/5": "Hall lamp", "3/6/0": true,
+     "4/57/5": "Desk lamp", "4/6/0": false
+   }}
+]

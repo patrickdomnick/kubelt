@@ -1,0 +1,14 @@
+{"data": {"owner": {"projectV2": {
+  "title": "Kublet board",
+  "field": {"options": [{"name": "Todo"}, {"name": "In Progress"}, {"name": "Review"}, {"name": "Done"}, {"name": "Parked"}]},
+  "items": {
+    "pageInfo": {"hasNextPage": false, "endCursor": null},
+    "nodes": [
+      {"isArchived": false, "content": {"__typename": "Issue"}, "fieldValueByName": {"name": "Done"}},
+      {"isArchived": false, "content": {"__typename": "Issue"}, "fieldValueByName": {"name": "Done"}},
+      {"isArchived": false, "content": {"__typename": "Issue"}, "fieldValueByName": {"name": "Done"}},
+      {"isArchived": false, "content": {"__typename": "DraftIssue"}, "fieldValueByName": {"name": "Todo"}},
+      {"isArchived": false, "content": {"__typename": "Issue"}, "fieldValueByName": null}
+    ]
+  }
+}}}}

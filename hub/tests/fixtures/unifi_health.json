@@ -1,0 +1,9 @@
+{"meta": {"rc": "ok"}, "data": [
+  {"subsystem": "wlan", "num_user": 14, "num_guest": 0, "num_iot": 3, "status": "ok", "num_ap": 2},
+  {"subsystem": "wan", "status": "ok", "wan_ip": "203.0.113.7", "gw_name": "UDM Pro",
+   "rx_bytes-r": 6250000, "tx_bytes-r": 1250000, "num_sta": 18},
+  {"subsystem": "www", "status": "ok", "latency": 9, "uptime": 812345, "xput_down": 941.2, "xput_up": 48.3,
+   "rx_bytes-r": 6250000, "tx_bytes-r": 1250000},
+  {"subsystem": "lan", "num_user": 6, "num_guest": 0, "status": "ok", "num_sw": 1},
+  {"subsystem": "vpn", "status": "unknown"}
+]}

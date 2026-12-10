@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Family photo cubes</title>
+<style>
+  :root { color-scheme: light dark; --ok: #2e9d58; --warn: #d39b14; --alert: #d6453d; --muted: #8a8f98;
+          --line: rgba(128,128,128,.25); --card: rgba(128,128,128,.07); }
+  * { box-sizing: border-box; }
+  body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; padding: 24px;
+         max-width: 1100px; margin-inline: auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 28px 0 8px; }
+  .sub, .muted { color: var(--muted); }
+  .sub { margin: 0 0 16px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  code, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12.5px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  .card h3 { margin: 0 0 8px; font-size: 14px; }
+  label { display: block; margin-top: 8px; color: var(--muted); font-size: 12px; }
+  input, select, textarea { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px;
+         width: 100%; background: transparent; color: inherit; }
+  input[type=checkbox] { width: auto; }
+  textarea { min-height: 64px; }
+  button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); cursor: pointer;
+           background: var(--card); color: inherit; }
+  .row { display: flex; gap: 8px; margin-top: 8px; align-items: end; flex-wrap: wrap; }
+  .row > * { flex: 1; min-width: 90px; }
+  .row > button { flex: 0 0 auto; }
+  .secret { background: rgba(211,155,20,.12); border: 1px solid var(--warn); border-radius: 8px; padding: 12px; margin-top: 10px; }
+  .secret code { display: block; word-break: break-all; font-size: 14px; margin: 6px 0; user-select: all; }
+  .err { color: var(--alert); }
+  .chips span { display: inline-block; border: 1px solid var(--line); border-radius: 12px; padding: 1px 8px; margin: 2px; font-size: 12px; }
+  .chips button { padding: 0 6px; margin-left: 4px; border: 0; background: none; color: var(--alert); }
+  a { color: inherit; }
+</style>
+</head>
+<body>
+<h1>Family photo cubes</h1>
+<p class="sub">Photos and messages for cubes that live elsewhere. The internet-facing frame only ever sees the
+  rendered slides. <a href="/">Hub status</a></p>
+<div id="error" class="err"></div>
+<div id="secret"></div>
+
+<h2>Feeds</h2>
+<div class="cards" id="feeds"></div>
+
+<h2>New feed</h2>
+<div class="card">
+  <div class="row">
+    <div><label for="nf-name">Name (a-z, 0-9, -)</label><input id="nf-name" placeholder="grandma"></div>
+    <div><label for="nf-secs">Seconds per photo</label><input id="nf-secs" type="number" value="60" min="10"></div>
+    <button id="nf-go">Create feed</button>
+  </div>
+</div>
+
+<h2>Messages</h2>
+<div class="card">
+  <label for="m-text">Message</label><textarea id="m-text" maxlength="280" placeholder="Happy birthday!"></textarea>
+  <div class="row">
+    <div><label for="m-feed">Feed</label><select id="m-feed"></select></div>
+    <div><label for="m-style">Style</label><select id="m-style">
+      <option value="overlay">Banner on every photo</option><option value="page">Own card</option></select></div>
+    <div><label for="m-every">Card every N photos</label><input id="m-every" type="number" value="5" min="1"></div>
+    <div><label for="m-author">From</label><input id="m-author" placeholder="optional"></div>
+  </div>
+  <div class="row">
+    <div><label for="m-from">Show from</label><input id="m-from" type="datetime-local"></div>
+    <div><label for="m-until">Until</label><input id="m-until" type="datetime-local"></div>
+    <div><label><input id="m-now" type="checkbox"> Show now (card first)</label></div>
+    <button id="m-go">Add message</button>
+  </div>
+  <table style="margin-top:12px"><thead><tr><th>Message</th><th>Feed</th><th>Style</th><th>Active</th><th></th></tr></thead>
+    <tbody id="messages"></tbody></table>
+</div>
+
+<h2>Firmware</h2>
+<div class="card">
+  <p class="muted" style="margin:0">Cubes on a channel update themselves when its version changes.
+    <code>tools/dev publish</code> writes here too.</p>
+  <div class="row">
+    <div><label for="fw-channel">Channel</label><input id="fw-channel" value="stable"></div>
+    <div><label for="fw-version">Version (blank: read from the image)</label><input id="fw-version" placeholder="0.3.0"></div>
+    <div><label for="fw-file">firmware.bin</label><input id="fw-file" type="file" accept=".bin"></div>
+    <button id="fw-go">Publish</button>
+  </div>
+  <table style="margin-top:12px"><thead><tr><th>Channel</th><th>Version</th><th>Size</th><th>SHA-256</th></tr></thead>
+    <tbody id="firmware"></tbody></table>
+</div>
+
+<script>
+const HEADERS = {"X-Kublet-Admin": "1"};  // required by the hub's CSRF guard
+let state = null;
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v !== null && v !== undefined && v !== false) el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined) el.append(kid instanceof Node ? kid : String(kid));
+  return el;
+}
+const $ = id => document.getElementById(id);
+const ago = t => { if (!t) return "never"; const s = Math.round(Date.now() / 1000 - t);
+  return s < 90 ? `${s} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 172800 ? `${Math.round(s / 3600)} h ago` : new Date(t * 1000).toLocaleString(); };
+const when = t => t ? new Date(t * 1000).toLocaleString() : "";
+function showError(e) { $("error").textContent = e ? String(e) : ""; }
+
+async function post(path, body) {
+  const opts = {method: "POST", headers: {...HEADERS}};
+  if (body instanceof FormData) opts.body = body;
+  else { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body || {}); }
+  const r = await fetch(path, opts);
+  const doc = await r.json().catch(() => ({error: `HTTP ${r.status}`}));
+  if (!r.ok) throw new Error(doc.error || `HTTP ${r.status}`);
+  return doc;
+}
+async function act(fn) { try { showError(); await fn(); await load(); } catch (e) { showError(e.message); } }
+
+function secretBox(doc, intro) {
+  return h("div", {class: "secret"}, h("strong", {}, intro),
+    h("div", {}, "Cube URL (put this into the cube's managed feed setting):"), h("code", {}, doc.url),
+    h("div", {class: "muted"}, "Shown only now. If it is lost, make a new one with “New link”."));
+}
+
+function feedCard(f) {
+  const secs = h("input", {type: "number", min: 10, value: f.slide_seconds});
+  const bri = h("input", {type: "number", min: 10, max: 255, value: f.brightness ?? 160});
+  const rot = h("input", {type: "number", min: 0, max: 3600, value: f.rotate ?? 0});
+  const chan = h("input", {value: f.channel});
+  const files = h("input", {type: "file", multiple: true, accept: "image/*,.heic,.heif"});
+  const seen = f.seen ? `${ago(f.seen.time)} · ${f.seen.ua || "?"} · ${f.seen.ip || ""}` : "never";
+  return h("div", {class: "card"},
+    h("h3", {}, f.name),
+    h("div", {class: "muted"}, `Last seen: ${seen}`),
+    h("div", {class: "muted"}, `${f.photos.length} photos · ${f.slides} slides published ${f.published ? ago(f.published) : "not yet"} · settings rev ${f.settingsRev}`),
+    h("div", {class: "row"},
+      h("div", {}, h("label", {}, "Sec/photo"), secs), h("div", {}, h("label", {}, "Brightness"), bri),
+      h("div", {}, h("label", {}, "Rotate s"), rot), h("div", {}, h("label", {}, "FW channel"), chan),
+      h("button", {onclick: () => act(() => post(`/admin/api/feeds/${encodeURIComponent(f.name)}`,
+        {slide_seconds: +secs.value, brightness: +bri.value, rotate: +rot.value, channel: chan.value}))}, "Save")),
+    h("div", {class: "row"}, files,
+      h("button", {onclick: () => act(async () => {
+        if (!files.files.length) throw new Error("choose photos first");
+        const fd = new FormData(); for (const file of files.files) fd.append("photo", file, file.name);
+        await post(`/admin/api/feeds/${encodeURIComponent(f.name)}/photos`, fd);
+      })}, "Upload")),
+    h("div", {class: "chips", style: "margin-top:8px"}, f.photos.map(p => h("span", {}, p,
+      h("button", {title: "delete", onclick: () => { if (confirm(`Delete ${p}?`)) act(() =>
+        post(`/admin/api/feeds/${encodeURIComponent(f.name)}/photos/delete`, {file: p})); }}, "×")))),
+    h("div", {class: "row"}, h("button", {onclick: () => {
+      if (!confirm(`Make a new link for ${f.name}? The cube stops working until you enter the new URL on it.`)) return;
+      act(async () => { const doc = await post(`/admin/api/feeds/${encodeURIComponent(f.name)}/token`);
+        $("secret").replaceChildren(secretBox(doc, `New link for “${doc.name}” created.`)); });
+    }}, "New link")));
+}
+
+function render() {
+  $("feeds").replaceChildren(...(state.feeds.length ? state.feeds.map(feedCard)
+    : [h("div", {class: "muted"}, "No feeds yet.")]));
+  const sel = $("m-feed"), cur = sel.value;
+  sel.replaceChildren(h("option", {value: "*"}, "all feeds"), ...state.feeds.map(f => h("option", {value: f.name}, f.name)));
+  sel.value = cur || "*";
+  const now = state.now;
+  $("messages").replaceChildren(...state.messages.slice().reverse().map(m => {
+    const active = (!m.from || m.from <= now) && (!m.until || now < m.until);
+    return h("tr", {},
+      h("td", {}, m.text, m.author ? h("div", {class: "muted"}, `— ${m.author}`) : null),
+      h("td", {}, m.feed === "*" ? "all" : m.feed),
+      h("td", {}, m.style === "page" ? `card / ${m.every}${m.show_now ? ", now" : ""}` : "banner"),
+      h("td", {}, active ? "yes" : (m.until && m.until <= now ? "expired" : "later"),
+        h("div", {class: "muted"}, [when(m.from), when(m.until)].filter(Boolean).join(" – "))),
+      h("td", {}, active ? h("button", {onclick: () => act(() => post(`/admin/api/messages/${encodeURIComponent(m.id)}/expire`))}, "Expire") : null));
+  }));
+  $("firmware").replaceChildren(...Object.entries(state.firmware).map(([c, m]) =>
+    h("tr", {}, h("td", {}, c), h("td", {}, m.version), h("td", {}, `${Math.round(m.size / 1024)} KB`), h("td", {class: "mono"}, (m.sha256 || "").slice(0, 16) + "…"))));
+  if (state.publisher && state.publisher.error) showError(`Publisher: ${state.publisher.error}`);
+}
+
+async function load() {
+  const r = await fetch("/admin/api/state");
+  state = await r.json();
+  render();
+}
+
+$("nf-go").onclick = () => act(async () => {
+  const doc = await post("/admin/api/feeds", {name: $("nf-name").value.trim(), slide_seconds: +$("nf-secs").value});
+  $("secret").replaceChildren(secretBox(doc, `Feed “${doc.name}” created.`));
+  $("nf-name").value = "";
+});
+const isoOrNull = v => v ? new Date(v).toISOString() : null;
+$("m-go").onclick = () => act(async () => {
+  await post("/admin/api/messages", {text: $("m-text").value, feed: $("m-feed").value, style: $("m-style").value,
+    every: +$("m-every").value, author: $("m-author").value, show_now: $("m-now").checked,
+    from: isoOrNull($("m-from").value), until: isoOrNull($("m-until").value)});
+  $("m-text").value = "";
+});
+$("fw-go").onclick = () => act(async () => {
+  const file = $("fw-file").files[0];
+  if (!file) throw new Error("choose the firmware .bin first");
+  const fd = new FormData();
+  fd.append("channel", $("fw-channel").value.trim() || "stable");
+  fd.append("version", $("fw-version").value.trim());
+  fd.append("file", file, file.name);
+  await post("/admin/api/firmware", fd);
+});
+load().catch(e => showError(e.message));
+setInterval(() => { // refresh "last seen", but not while you are typing or choosing files
+  if (!document.activeElement || document.activeElement === document.body) load().catch(() => {});
+}, 30000);
+</script>
+</body>
+</html>

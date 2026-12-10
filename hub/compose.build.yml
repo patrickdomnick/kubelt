@@ -1,0 +1,13 @@
+# Build both images from this folder instead of pulling them from ghcr.io:
+#   docker compose -f compose.yml -f compose.build.yml up -d --build
+services:
+  kublet-hub:
+    image: kublet-hub:local
+    build:
+      context: .
+      target: home
+  kublet-frame:
+    image: kublet-frame:local
+    build:
+      context: .
+      target: frame

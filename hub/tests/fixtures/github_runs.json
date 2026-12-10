@@ -1,0 +1,9 @@
+{
+  "total_count": 2,
+  "workflow_runs": [
+    {"id": 101, "name": "CI", "head_branch": "main", "status": "completed", "conclusion": "failure",
+     "run_number": 88, "created_at": "2026-12-10T05:12:00Z", "html_url": "https://github.com/someone/kublet-apps/actions/runs/101"},
+    {"id": 102, "name": "Build firmware", "head_branch": "kubelt", "status": "completed", "conclusion": "failure",
+     "run_number": 12, "created_at": "2026-12-10T06:40:00Z", "html_url": "https://github.com/someone/kublet-apps/actions/runs/102"}
+  ]
+}

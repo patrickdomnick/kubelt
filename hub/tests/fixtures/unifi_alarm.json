@@ -1,0 +1,4 @@
+{"meta": {"rc": "ok"}, "data": [
+  {"_id": "a1", "key": "EVT_AP_Lost_Contact", "msg": "AP[f4:e2:00:00:00:03] was disconnected", "datetime": "2026-12-10T04:02:11Z", "archived": false},
+  {"_id": "a2", "key": "EVT_GW_WANTransition", "msg": "Gateway WAN transitioned", "datetime": "2026-12-09T21:30:00Z", "archived": true}
+]}

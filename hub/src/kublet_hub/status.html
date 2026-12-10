@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kublet hub</title>
+<style>
+  :root { color-scheme: light dark; --ok: #2e9d58; --warn: #d39b14; --alert: #d6453d; --muted: #8a8f98;
+          --line: rgba(128,128,128,.25); --card: rgba(128,128,128,.07); }
+  * { box-sizing: border-box; }
+  body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; padding: 24px;
+         max-width: 1100px; margin-inline: auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 28px 0 8px; }
+  .sub { color: var(--muted); margin: 0 0 16px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  td.num { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+  code, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12.5px; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; background: var(--muted); }
+  .ok .dot, .dot.ok { background: var(--ok); } .warn .dot, .dot.warn { background: var(--warn); }
+  .alert .dot, .dot.alert, .dot.error { background: var(--alert); }
+  .msg { color: var(--alert); } .muted { color: var(--muted); }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  .card h3 { margin: 0 0 8px; font-size: 14px; }
+  input[type=text] { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; width: 100%; background: transparent; color: inherit; }
+  button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); cursor: pointer; background: var(--card); color: inherit; }
+  .row { display: flex; gap: 8px; margin-top: 8px; }
+  .code { font-size: 22px; font-weight: 700; letter-spacing: .08em; }
+  svg.spark { width: 90px; height: 22px; vertical-align: middle; }
+  a { color: inherit; }
+</style>
+</head>
+<body>
+<h1>Kublet hub</h1>
+<p class="sub">Live values for your cubes. <a href="/api/catalog">Catalog with cube URLs</a> · <a href="/admin">Family photo cubes</a> · refreshes every 5 s</p>
+
+<h2>Sources</h2>
+<table id="sources"><thead><tr><th>Source</th><th>Status</th><th>Last OK</th><th>Message</th></tr></thead><tbody></tbody></table>
+
+<div class="cards" style="margin-top:16px">
+  <div class="card" id="outlook-card" hidden>
+    <h3>Outlook sign-in</h3>
+    <div id="outlook-state" class="muted">Signs in with a device code. The token stays on the NAS.</div>
+    <div class="row"><button id="outlook-btn">Sign in to Outlook</button></div>
+  </div>
+  <div class="card" id="matter-card" hidden>
+    <h3>Add a Matter device</h3>
+    <div class="muted">In the Home app: accessory → Settings → Turn On Pairing Mode, then paste the setup code here.</div>
+    <form id="matter-form" class="row">
+      <input type="text" name="code" placeholder="1234-567-8901 or MT:..." autocomplete="off" required>
+      <button type="submit">Pair</button>
+    </form>
+    <div id="matter-state" class="muted" style="margin-top:6px"></div>
+  </div>
+</div>
+
+<h2>Metrics</h2>
+<table id="metrics"><thead><tr><th>Metric</th><th>Label</th><th class="num">Value</th><th>History</th><th>Age</th></tr></thead><tbody></tbody></table>
+
+<h2>Tiles and lists</h2>
+<div id="docs" class="mono"></div>
+
+<script>
+const ADMIN = {"Content-Type": "application/json", "X-Kublet-Admin": "1"};  // the hub's CSRF guard
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const ago = s => s == null ? "never" : s < 90 ? `${s}s ago` : s < 5400 ? `${Math.round(s/60)}m ago` : `${Math.round(s/3600)}h ago`;
+const dotCls = st => ({ok:"ok", warn:"warn", alert:"alert", error:"error"})[st] || "";
+
+function spark(h) {
+  if (!h || h.length < 2) return "";
+  const lo = Math.min(...h), hi = Math.max(...h), span = hi - lo || 1;
+  const pts = h.map((v, i) => `${(i / (h.length - 1) * 88 + 1).toFixed(1)},${(21 - (v - lo) / span * 20).toFixed(1)}`).join(" ");
+  return `<svg class="spark" viewBox="0 0 90 22"><polyline points="${pts}" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>`;
+}
+
+async function refresh() {
+  let s;
+  try { s = await (await fetch("/api/status")).json(); } catch (e) { return; }
+  document.querySelector("#sources tbody").innerHTML = s.sources.map(x => `
+    <tr><td><b>${esc(x.name)}</b></td>
+    <td><span class="dot ${x.status === "ok" ? "ok" : x.status === "error" ? "error" : "warn"}"></span>${esc(x.status)}</td>
+    <td>${ago(x.last_ok_ago)}</td><td class="${x.status === "error" ? "msg" : "muted"}">${esc(x.message)}</td></tr>`).join("")
+    || `<tr><td colspan="4" class="muted">No sources in config.yml yet.</td></tr>`;
+
+  const outlook = s.sources.find(x => x.name === "outlook");
+  document.getElementById("outlook-card").hidden = !outlook;
+  if (outlook && outlook.login) {
+    const l = outlook.login, el = document.getElementById("outlook-state");
+    if (l.state === "pending") el.innerHTML = `Open <a href="${esc(l.verification_uri)}" target="_blank" rel="noopener">${esc(l.verification_uri)}</a> and enter<div class="code">${esc(l.user_code)}</div>`;
+    else if (l.state === "ok") el.textContent = "Signed in.";
+    else if (l.state === "error") el.innerHTML = `<span class="msg">${esc(l.message)}</span>`;
+  }
+  const matter = s.sources.find(x => x.name === "matter");
+  document.getElementById("matter-card").hidden = !matter;
+
+  document.querySelector("#metrics tbody").innerHTML = s.metrics.map(m => `
+    <tr class="${dotCls(m.status)}"><td><span class="dot"></span><a class="mono" href="/m/${encodeURIComponent(m.id)}">${esc(m.id)}</a></td>
+    <td>${esc(m.label)}</td>
+    <td class="num">${m.value == null ? esc(m.text) : esc(m.value) + " " + esc(m.unit)}${m.value != null && m.text ? ` <span class="muted">(${esc(m.text)})</span>` : ""}</td>
+    <td>${spark(m.history)}</td><td class="muted">${ago(m.age)}</td></tr>`).join("")
+    || `<tr><td colspan="5" class="muted">No values yet.</td></tr>`;
+
+  document.getElementById("docs").innerHTML =
+    s.groups.map(g => `<a href="/tiles/${encodeURIComponent(g)}">/tiles/${esc(g)}</a>`).concat(
+    s.lists.map(l => `<a href="/list/${encodeURIComponent(l)}">/list/${esc(l)}</a>`)).join("<br>") || `<span class="muted">none yet</span>`;
+}
+
+document.getElementById("outlook-btn").onclick = async () => {
+  const el = document.getElementById("outlook-state");
+  el.textContent = "Starting…";
+  const r = await (await fetch("/api/outlook/login", {method: "POST", headers: ADMIN, body: "{}"})).json();
+  if (r.error) el.innerHTML = `<span class="msg">${esc(r.error)}</span>`; else refresh();
+};
+
+document.getElementById("matter-form").onsubmit = async ev => {
+  ev.preventDefault();
+  const el = document.getElementById("matter-state");
+  el.textContent = "Pairing… this can take a minute.";
+  const code = new FormData(ev.target).get("code");
+  const r = await (await fetch("/api/matter/commission", {method: "POST", headers: ADMIN,
+    body: JSON.stringify({code})})).json();
+  el.innerHTML = r.error ? `<span class="msg">${esc(r.error)}</span>` : `Paired as node ${esc(r.node_id)}.`;
+  if (!r.error) { ev.target.reset(); refresh(); }
+};
+
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{"data": {
+  "disks": [
+    {"id": "sata1", "name": "Drive 1", "model": "WD80EFZZ", "status": "normal", "smart_status": "normal", "temp": 34, "size_total": "8001563222016"},
+    {"id": "sata2", "name": "Drive 2", "model": "WD80EFZZ", "status": "normal", "smart_status": "warning", "temp": 37, "size_total": "8001563222016"}
+  ],
+  "storagePools": [{"id": "reuse_1", "status": "normal"}],
+  "volumes": [
+    {"id": "volume_1", "vol_path": "/volume1", "status": "normal", "fs_type": "btrfs",
+     "size": {"total": "7672000000000", "used": "6137600000000", "free_inode": "0"}},
+    {"id": "volume_2", "vol_path": "/volume2", "status": "degraded", "fs_type": "ext4",
+     "size": {"total": "1000000000000", "used": "250000000000"}}
+  ]
+}, "success": true}

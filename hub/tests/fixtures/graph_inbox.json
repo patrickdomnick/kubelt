@@ -1,0 +1,2 @@
+{"@odata.context": "https://graph.microsoft.com/v1.0/$metadata#users('me')/mailFolders(unreadItemCount,displayName)/$entity",
+ "id": "AQMkADAwATM0MDAAMS1hZQ", "displayName": "Inbox", "unreadItemCount": 12}
