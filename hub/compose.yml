@@ -10,6 +10,7 @@
 #   FRAME_SUBNET     the frame's bridge subnet              172.30.99.0/24 (keep in step with nas/frame-egress.sh)
 #   KUBLET_HUB_IMAGE / KUBLET_FRAME_IMAGE                   the images built by GitHub Actions
 #   TZ                                                      UTC
+#   COMPOSE_PROFILES=matter                                 also start matter-server
 # The hub's own port (8199) is hub.port in config.yml.
 #
 # Two instances of one image source:
@@ -36,12 +37,12 @@ services:
       - ${HUB_DIR:-/volume1/docker/kublet-hub}/data:/data
       - ${FAMILY_DIR:-/volume1/kube-family}:/kube-family                          # photos, messages, published/
       - ${FRAME_STATE_DIR:-/volume1/docker/kublet-frame/state}:/frame-state:ro    # the frame's "last seen"
-    depends_on:
-      - matter-server
 
   # Second Matter controller next to Apple Home (multi-admin). Only the hub talks to it, so its
-  # websocket API (port 5580, no auth) listens on localhost only.
+  # websocket API (port 5580, no auth) listens on localhost only. Off unless .env has
+  # COMPOSE_PROFILES=matter.
   matter-server:
+    profiles: [matter]
     image: ghcr.io/home-assistant-libs/python-matter-server:stable
     container_name: matter-server
     network_mode: host          # Matter needs mDNS and IPv6 on the LAN

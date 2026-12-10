@@ -58,7 +58,7 @@ You need DSM 7.2 or later with **Container Manager** installed from Package Cent
 
 1. Open **Container Manager → Project → Create**.
 2. **Project name:** `kublet-hub`. **Path:** `/volume1/docker/kublet-hub`. Choose **Use existing docker-compose.yml**.
-3. Click **Next**. Skip the Web Station portal. Click **Done**. Container Manager pulls the images and starts the containers.
+3. Click **Next**. Skip the Web Station portal. Click **Done**. Container Manager pulls the images and starts the containers. The Matter controller only starts with `COMPOSE_PROFILES=matter` in `.env`.
 4. Open `http://<nas-ip>:8199/`. The status page lists each source as `ok`, `not configured` (a secret is missing) or `error`, with the error message.
 
 If DSM's firewall is on, allow TCP 8199 from your LAN: **Control Panel → Security → Firewall → Edit Rules**.

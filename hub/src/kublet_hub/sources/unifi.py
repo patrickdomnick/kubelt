@@ -140,17 +140,20 @@ class UniFiSource(Source):
         self.publish("unifi.clients.wired", wired, label="Wired")
 
         devices, dev_total = await self._paged(f"{root}/sites/{self._site_id}/devices")
-        offline = [d for d in devices if str(d.get("state", "")).upper() != "ONLINE"]
-        self.publish("unifi.devices", dev_total, label="Devices")
+        self._publish_devices(
+            [(str(d.get("name") or d.get("model")), str(d.get("state", "?")).lower()) for d in devices], dev_total)
+
+    def _publish_devices(self, devices: list[tuple[str, str]], total: int | None = None) -> None:
+        """Publish device counts and the device list from (name, state) pairs."""
+        offline = [(n, st) for n, st in devices if st != "online"]
+        self.publish("unifi.devices", len(devices) if total is None else total, label="Devices")
         self.publish("unifi.devices.offline", len(offline), label="Offline",
                      status="alert" if offline else "ok")
         self.publish_list(
             "unifi.devices",
             "UniFi devices",
-            [{"text": f"{d.get('name') or d.get('model')}: {str(d.get('state', '?')).lower()}", "status": "alert"}
-             for d in offline]
-            + [{"text": f"{d.get('name') or d.get('model')}: online", "status": "ok"}
-               for d in devices if d not in offline],
+            [{"text": f"{n}: {st}", "status": "alert"} for n, st in offline]
+            + [{"text": f"{n}: online", "status": "ok"} for n, st in devices if st == "online"],
         )
 
     # Classic API -----------------------------------------------------------------------------
@@ -178,6 +181,11 @@ class UniFiSource(Source):
             self.publish("unifi.clients", wifi + wired, label="Clients")
             self.publish("unifi.clients.wifi", wifi, label="WiFi")
             self.publish("unifi.clients.wired", wired, label="Wired")
+            # No API key (a read-only login): the device list comes from the classic API.
+            basic = (await self._request("GET", f"{root}/stat/device-basic")).get("data") or []
+            self._publish_devices([(str(d.get("name") or d.get("model") or d.get("mac")),
+                                    "online" if int(d.get("state") or 0) == 1 else "offline")
+                                   for d in basic])
 
         alarms = (await self._request("GET", f"{root}/stat/alarm?archived=false")).get("data") or []
         alarms = [a for a in alarms if not a.get("archived")]

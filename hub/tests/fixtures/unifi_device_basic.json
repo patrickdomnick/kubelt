@@ -1,0 +1,5 @@
+{"meta": {"rc": "ok"}, "data": [
+  {"mac": "f4:e2:00:00:00:01", "name": "UDM Pro", "model": "UDMPRO", "type": "udm", "state": 1, "adopted": true},
+  {"mac": "f4:e2:00:00:00:02", "name": "AP Living", "model": "U6L", "type": "uap", "state": 1, "adopted": true},
+  {"mac": "f4:e2:00:00:00:03", "name": "AP Garden", "model": "U6M", "type": "uap", "state": 0, "adopted": true}
+]}

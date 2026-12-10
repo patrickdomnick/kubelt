@@ -91,6 +91,7 @@ def unifi_routes(api):
     api.add("GET", f"{root}/{site}/devices", "unifi_devices.json")
     classic = "/proxy/network/api/s/default"
     api.add("GET", f"{classic}/stat/alarm", "unifi_alarm.json")
+    api.add("GET", f"{classic}/stat/device-basic", "unifi_device_basic.json")
     api.add("POST", f"{classic}/stat/ips/event", "unifi_ips.json")
 
 
@@ -163,6 +164,10 @@ async def test_unifi_login_only_counts_clients_from_health(fake_api, make_hub):
     await src.close()
     assert hub.store.metric_doc("unifi.clients")["value"] == 20
     assert not fake_api.calls("/proxy/network/integration/v1/sites")
+    # devices from the classic API: 3 devices, the one with state 0 is offline
+    assert hub.store.metric_doc("unifi.devices")["value"] == 3
+    assert hub.store.metric_doc("unifi.devices.offline")["value"] == 1
+    assert hub.store.metric_doc("unifi.devices.offline")["status"] == "alert"
 
 
 # ---- Synology ---------------------------------------------------------------------------------
