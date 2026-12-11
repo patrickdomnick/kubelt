@@ -105,7 +105,7 @@ Give a cube to family: it shows a photo slideshow and your messages, and updates
 |---|---|---|
 | Reachable from | your LAN, port 8199 | the internet, via the DSM reverse proxy only |
 | Secrets | all API keys (`.env`) | none (no `env_file`) |
-| Network | host | own bridge `kube-frame`; every outgoing connection is dropped |
+| Network | host | own bridge `kube-frame`; the hub refuses it (`KUBLET_DENY_FROM`), outgoing connections dropped where the firewall allows (see 6) |
 | Files | reads `photos/`, writes `published/` | reads `published/` (read-only), writes only `seen.json` |
 | Image | Debian + Pillow + API clients | Chainguard Python + aiohttp, no shell, non-root, read-only |
 
@@ -164,9 +164,11 @@ If you'd rather not touch 443, forward e.g. 8443 → 8443 and use `https://ourfa
 - allow TCP `8199` and DSM's ports from your LAN subnet only;
 - deny everything else.
 
-### 6. Block the frame's outgoing connections (boot task)
+### 6. Block the frame's outgoing connections (boot task, best effort on DSM)
 
-`nas/frame-egress.sh` adds `iptables -I DOCKER-USER -s 172.30.99.0/24 -m conntrack --ctstate NEW -j DROP` (and the same on `INPUT`, so the frame can't reach the NAS itself either). Replies to the proxy still pass. Running it twice changes nothing.
+`nas/frame-egress.sh` puts `-s 172.30.99.0/24 -m conntrack --ctstate NEW -j DROP` at the top of every chain the real `INPUT` and `FORWARD` jump to (on DSM: `MAILSERVER_PLUS`, `INPUT_FIREWALL`, `FORWARD_FIREWALL`) and into `DOCKER-USER`. Replies to the proxy still pass. Running it twice changes nothing.
+
+**On DSM this is best effort, not a guarantee.** DSM's iptables library can't address `INPUT`/`FORWARD` by name, DSM's `FORWARD` never reaches `DOCKER-USER`, and DSM rebuilds its firewall chains whenever a container starts, which removes the rules until the next run. Between runs the frame can reach your LAN like any other container (Vaultwarden, for example). What protects the hub regardless: it answers `403` to every request from Docker's networks (`KUBLET_DENY_FROM`, default `172.16.0.0/12`).
 
 1. **Control Panel → Task Scheduler → Create → Triggered Task → User-defined script.** User `root`, event **Boot-up**. Script:
 
@@ -177,7 +179,7 @@ If you'd rather not touch 443, forward e.g. 8443 → 8443 and use `https://ourfa
    If you set `FRAME_SUBNET` in `.env`, pass the same value: `FRAME_SUBNET=172.31.5.0/24 sh .../frame-egress.sh`.
 
 2. Create the same script once more as a **Scheduled Task**, every hour: DSM rebuilds its firewall chains when you change firewall rules.
-3. Run it once now (**Run** in Task Scheduler). Check it over SSH: `sudo iptables -S DOCKER-USER` shows the DROP line.
+3. Run it once now (**Run** in Task Scheduler). Its output ends with `NEW connections from ... are dropped`; over SSH, `sudo iptables -t filter -S | grep 172.30.99` shows the DROP lines.
 
 ### 7. Start both containers
 

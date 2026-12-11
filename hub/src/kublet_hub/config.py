@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import ipaddress
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -71,6 +72,9 @@ class Config:
     family_dir: Path | None = None
     frame_state_dir: Path | None = None
     frame_public_url: str | None = None
+    # requests from these networks get 403 (default: Docker's bridge networks, so a container on
+    # the NAS, e.g. the internet-facing frame, can't use the hub or its admin API)
+    deny_from: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = field(default_factory=list)
 
     def rule(self, metric_id: str) -> MetricRule:
         """Exact match first, then the first glob that matches, else defaults."""
@@ -102,6 +106,18 @@ def _rule(raw: dict[str, Any]) -> MetricRule:
     )
 
 
+DEFAULT_DENY_FROM = "172.16.0.0/12"  # Docker's default bridge address pool
+
+
+def _networks(value: Any) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """"a, b" or a YAML list of CIDRs; "none" (or an empty list) means none. A bad entry is an
+    error, not ignored."""
+    if str(value).strip().lower() == "none":
+        return []
+    items = value if isinstance(value, list) else str(value or "").split(",")
+    return [ipaddress.ip_network(str(i).strip(), strict=False) for i in items if str(i).strip()]
+
+
 def parse(raw: dict[str, Any] | None, env: dict[str, str] | None = None) -> Config:
     raw = raw or {}
     hub = raw.get("hub") or {}
@@ -120,6 +136,8 @@ def parse(raw: dict[str, Any] | None, env: dict[str, str] | None = None) -> Conf
     cfg.family_dir = Path(family_dir) if family_dir else None
     cfg.frame_state_dir = Path(state_dir) if state_dir else None
     cfg.frame_public_url = (env_map.get("KUBLET_PUBLIC_URL") or family.get("public_url") or "").rstrip("/") or None
+    # empty counts as unset (as everywhere in .env); "none" turns the refusal off
+    cfg.deny_from = _networks(env_map.get("KUBLET_DENY_FROM") or hub.get("deny_from", DEFAULT_DENY_FROM))
     for metric_id, rule in (raw.get("metrics") or {}).items():
         cfg.rules[str(metric_id)] = _rule(rule or {})
     for name, group in (raw.get("groups") or {}).items():

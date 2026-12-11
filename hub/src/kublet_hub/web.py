@@ -14,6 +14,7 @@ Origin that is absent or equal to Host. Read-only GETs keep open CORS (except /a
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import time
 from importlib import resources
@@ -49,6 +50,20 @@ def _json(data: Any, status: int = 200) -> web.Response:
 
 def _not_found(kind: str, name: str) -> web.Response:
     return _json({"error": f"unknown {kind} {name!r}", "catalog": "/api/catalog"}, status=404)
+
+
+@web.middleware
+async def deny_middleware(request: web.Request, handler):
+    """403 for clients in config.deny_from (Docker bridges by default), before anything else."""
+    nets = request.app[HUB_KEY].config.deny_from
+    if nets and request.remote:
+        try:
+            ip = ipaddress.ip_address(request.remote)
+        except ValueError:
+            ip = None
+        if ip is not None and not ip.is_loopback and any(ip in n for n in nets):
+            return _json({"error": "forbidden from this network"}, status=403)
+    return await handler(request)
 
 
 def _open_cors(request: web.Request) -> bool:
@@ -245,7 +260,7 @@ async def health(request: web.Request) -> web.Response:
 # ---- app --------------------------------------------------------------------------------------
 
 def make_app(hub: Hub, autostart: bool = True) -> web.Application:
-    app = web.Application(middlewares=[cors_middleware, csrf_guard])
+    app = web.Application(middlewares=[deny_middleware, cors_middleware, csrf_guard])
     app[HUB_KEY] = hub
     app.router.add_get("/", index)
     app.router.add_get("/healthz", health)

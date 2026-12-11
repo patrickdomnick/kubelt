@@ -1,5 +1,8 @@
 """The JSON contract the firmware codes against."""
 
+import json
+
+from aiohttp import web
 from kublet_hub.web import make_app
 
 
@@ -114,3 +117,45 @@ async def test_status_page_and_api(aiohttp_client, make_hub):
 async def test_unknown_source_is_ignored(make_hub):
     hub = await make_hub({"sources": {"nonsense": {}, "gmail": {"enabled": False}}})
     assert hub.sources == {}
+
+
+# ---- deny_from: containers on the NAS (Docker bridges) may not use the hub ---------------------
+
+def test_deny_from_default_env_and_yaml():
+    from ipaddress import ip_network
+
+    from kublet_hub.config import parse
+
+    assert parse({}, {}).deny_from == [ip_network("172.16.0.0/12")]
+    assert parse({}, {"KUBLET_DENY_FROM": ""}).deny_from == [ip_network("172.16.0.0/12")]  # empty = unset
+    assert parse({}, {"KUBLET_DENY_FROM": "none"}).deny_from == []
+    assert parse({"hub": {"deny_from": "none"}}, {}).deny_from == []
+    assert parse({}, {"KUBLET_DENY_FROM": "10.9.0.0/16, 172.30.99.0/24"}).deny_from == [
+        ip_network("10.9.0.0/16"), ip_network("172.30.99.0/24")]
+    assert parse({"hub": {"deny_from": ["192.0.2.0/24"]}}, {}).deny_from == [ip_network("192.0.2.0/24")]
+
+
+async def test_deny_middleware_refuses_docker_bridge_clients(make_hub):
+    from unittest import mock
+
+    from aiohttp.test_utils import make_mocked_request
+    from kublet_hub.web import deny_middleware
+
+    hub = await make_hub({"hub": {"deny_from": ["172.16.0.0/12", "127.0.0.0/8"]}})
+    app = make_app(hub, autostart=False)
+    handled = []
+
+    async def handler(request):
+        handled.append(request.remote)
+        return web.Response(text="ok")
+
+    async def call(peer: str):
+        transport = mock.Mock()
+        transport.get_extra_info.side_effect = lambda k, d=None: (peer, 40000) if k == "peername" else d
+        return await deny_middleware(make_mocked_request("GET", "/api/status", app=app, transport=transport), handler)
+
+    r = await call("172.30.99.2")      # the frame's network
+    assert r.status == 403 and json.loads(r.text) == {"error": "forbidden from this network"}
+    assert (await call("192.168.1.88")).status == 200   # a LAN client
+    assert (await call("127.0.0.1")).status == 200      # loopback (healthcheck) is never refused
+    assert handled == ["192.168.1.88", "127.0.0.1"]
