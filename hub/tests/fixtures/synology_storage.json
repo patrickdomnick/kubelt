@@ -1,13 +1,47 @@
-{"data": {
-  "disks": [
-    {"id": "sata1", "name": "Drive 1", "model": "WD80EFZZ", "status": "normal", "smart_status": "normal", "temp": 34, "size_total": "8001563222016"},
-    {"id": "sata2", "name": "Drive 2", "model": "WD80EFZZ", "status": "normal", "smart_status": "warning", "temp": 37, "size_total": "8001563222016"}
+{
+ "data": {
+  "hdd_info": [
+   {
+    "diskno": "Drive 1",
+    "diskPath": "/dev/sata1",
+    "model": "WD80EFZZ",
+    "status": "normal",
+    "overview_status": "normal",
+    "summary_status_key": "normal",
+    "temp": 34,
+    "capacity": "8001563222016",
+    "volume": "reuse_1"
+   },
+   {
+    "diskno": "Drive 2",
+    "diskPath": "/dev/sata2",
+    "model": "WD80EFZZ",
+    "status": "normal",
+    "overview_status": "warning",
+    "summary_status_key": "warning",
+    "temp": 37,
+    "capacity": "8001563222016",
+    "volume": "reuse_1"
+   }
   ],
-  "storagePools": [{"id": "reuse_1", "status": "normal"}],
-  "volumes": [
-    {"id": "volume_1", "vol_path": "/volume1", "status": "normal", "fs_type": "btrfs",
-     "size": {"total": "7672000000000", "used": "6137600000000", "free_inode": "0"}},
-    {"id": "volume_2", "vol_path": "/volume2", "status": "degraded", "fs_type": "ext4",
-     "size": {"total": "1000000000000", "used": "250000000000"}}
+  "vol_info": [
+   {
+    "name": "volume_1",
+    "volume": "volume_1",
+    "desc": "SHR, btrfs",
+    "status": "normal",
+    "total_size": "7672000000000",
+    "used_size": "6137600000000"
+   },
+   {
+    "name": "volume_2",
+    "volume": "volume_2",
+    "desc": "Basic, ext4",
+    "status": "degraded",
+    "total_size": "1000000000000",
+    "used_size": "250000000000"
+   }
   ]
-}, "success": true}
+ },
+ "success": true
+}

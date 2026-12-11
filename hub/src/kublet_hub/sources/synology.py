@@ -58,7 +58,9 @@ class SynologySource(Source):
         if not (user and password):
             raise NotConfigured("set SYNOLOGY_USERNAME and SYNOLOGY_PASSWORD in .env")
         form = {"api": "SYNO.API.Auth", "version": "6", "method": "login", "account": user,
-                "passwd": password, "session": "KubletHub", "format": "sid"}
+                # A non-admin may only sign in to a session named after an app it may use:
+                # "webui" is DSM itself (any other name gives error 402).
+                "passwd": password, "session": "webui", "format": "sid"}
         async with self.session().post(f"{self.base}/webapi/entry.cgi", data=form) as r:
             body = await r.json(content_type=None)
         if not body.get("success"):
@@ -84,15 +86,16 @@ class SynologySource(Source):
         return body.get("data") or {}
 
     async def poll(self) -> None:
-        storage = await self.call("SYNO.Storage.CGI.Storage", "load_info")
+        # Info Center's storage view: readable with the "System monitoring" role, unlike Storage
+        # Manager (SYNO.Storage.CGI.Storage), which needs an administrator.
+        storage = await self.call("SYNO.Core.System", "info", type="storage")
         health_items: list[dict[str, str]] = []
         first_volume = None
-        for vol in storage.get("volumes") or []:
-            name = slug(str(vol.get("vol_path") or vol.get("id") or "volume").strip("/").replace("_", ""))
+        for vol in storage.get("vol_info") or []:
+            name = slug(str(vol.get("volume") or vol.get("name") or "volume").replace("_", ""))
             first_volume = first_volume or name
-            size = vol.get("size") or {}
-            total = float(size.get("total") or 0)
-            used = float(size.get("used") or 0)
+            total = float(vol.get("total_size") or 0)
+            used = float(vol.get("used_size") or 0)
             if total > 0:
                 free = total - used
                 self.publish(f"synology.{name}.free_pct", 100 * free / total, label=f"{name} free", unit="%")
@@ -102,14 +105,14 @@ class SynologySource(Source):
             health_items.append({"text": f"{name}: {state}", "status": health_status(state)})
 
         bad = 0
-        disks = storage.get("disks") or []
+        disks = storage.get("hdd_info") or []
         for disk in disks:
             state = str(disk.get("status", "unknown"))
-            smart = str(disk.get("smart_status", "normal"))
+            smart = str(disk.get("summary_status_key") or disk.get("overview_status") or "normal")
             status = max((health_status(state), health_status(smart)), key=["ok", "warn", "alert"].index)
             if status != "ok":
                 bad += 1
-            label = disk.get("name") or disk.get("id")
+            label = disk.get("diskno") or disk.get("diskPath")
             detail = state if smart.lower() in HEALTHY else f"{state}, SMART {smart}"
             health_items.append({"text": f"{label}: {detail}", "status": status})
         if disks:

@@ -73,7 +73,7 @@ services:
       - /tmp:size=8m,mode=1777
     mem_limit: 128m
     pids_limit: 64
-    cpus: 0.5
+    cpu_shares: 512             # half weight under load; Synology kernels reject cpus: (no CFS quota)
     environment:
       KUBLET_MODE: frame
       KUBLET_PUBLIC_URL: ${KUBLET_PUBLIC_URL:?set KUBLET_PUBLIC_URL=https://<name>.synology.me in .env}

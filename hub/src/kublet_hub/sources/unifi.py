@@ -66,6 +66,8 @@ class UniFiSource(Source):
         async with self.session().request(method, self.base + path, headers=self._headers(), json=json_body) as r:
             if r.status in (401, 403) and retry and await self._login():
                 return await self._request(method, path, json_body=json_body, retry=False)
+            if r.status == 404:
+                raise NotFound(f"HTTP 404 from {path.split('?')[0]}")
             if r.status >= 400:
                 raise SourceError(f"HTTP {r.status} from {path.split('?')[0]}")
             return await r.json(content_type=None)
@@ -187,22 +189,47 @@ class UniFiSource(Source):
                                     "online" if int(d.get("state") or 0) == 1 else "offline")
                                    for d in basic])
 
-        alarms = (await self._request("GET", f"{root}/stat/alarm?archived=false")).get("data") or []
-        alarms = [a for a in alarms if not a.get("archived")]
-        self.publish("unifi.alarms", len(alarms), label="Alarms", status="warn" if alarms else "ok")
-        self.publish_list("unifi.alarms", "UniFi alarms",
-                          [{"text": str(a.get("msg") or a.get("key")), "status": "warn"} for a in alarms])
-
         now_ms = int(time.time() * 1000)
-        ips = (await self._request(
-            "POST", f"{root}/stat/ips/event",
-            json_body={"start": now_ms - 24 * 3600 * 1000, "end": now_ms, "_limit": 100},
-        )).get("data") or []
-        self.publish("unifi.ips", len(ips), label="IPS 24h", status="warn" if ips else "ok")
-        self.publish_list(
-            "unifi.ips",
-            "Threats 24h",
-            [{"text": str(e.get("inner_alert_signature") or e.get("msg") or e.get("catname")),
-              "status": "alert" if int(e.get("inner_alert_severity") or 3) <= 1 else "warn"}
-             for e in ips],
+        day_ago = now_ms - 24 * 3600 * 1000
+        try:
+            alarms = (await self._request("GET", f"{root}/stat/alarm?archived=false")).get("data") or []
+            alarm_items = [{"text": str(a.get("msg") or a.get("key")), "status": "warn"}
+                           for a in alarms if not a.get("archived")]
+        except NotFound:  # Network 11+: alarms are the system log's "critical" events
+            alarm_items = [{"text": _log_text(e), "status": "warn"}
+                           for e in await self._system_log("critical", day_ago, now_ms)]
+        self.publish("unifi.alarms", len(alarm_items), label="Alarms", status="warn" if alarm_items else "ok")
+        self.publish_list("unifi.alarms", "UniFi alarms", alarm_items)
+
+        try:
+            ips = (await self._request(
+                "POST", f"{root}/stat/ips/event",
+                json_body={"start": day_ago, "end": now_ms, "_limit": 100},
+            )).get("data") or []
+            threats = [{"text": str(e.get("inner_alert_signature") or e.get("msg") or e.get("catname")),
+                        "status": "alert" if int(e.get("inner_alert_severity") or 3) <= 1 else "warn"}
+                       for e in ips]
+        except NotFound:  # Network 11+: threats are SECURITY events in the system log
+            threats = [{"text": _log_text(e),
+                        "status": "alert" if str(e.get("severity", "")).upper() == "VERY_HIGH" else "warn"}
+                       for e in await self._system_log("all", day_ago, now_ms)
+                       if str(e.get("category", "")).upper() == "SECURITY"]
+        self.publish("unifi.ips", len(threats), label="IPS 24h", status="warn" if threats else "ok")
+        self.publish_list("unifi.ips", "Threats 24h", threats)
+
+    async def _system_log(self, kind: str, start_ms: int, end_ms: int) -> list[dict[str, Any]]:
+        """Network 11+ event log (v2 API); returns the newest events of one view, at most 500."""
+        body = await self._request(
+            "POST", f"/proxy/network/v2/api/site/{self.site}/system-log/{kind}",
+            json_body={"timestampFrom": start_ms, "timestampTo": end_ms, "pageSize": 500, "pageNumber": 0},
         )
+        events = body if isinstance(body, list) else (body or {}).get("data") or []
+        return [e for e in events if isinstance(e, dict)]
+
+
+def _log_text(e: dict[str, Any]) -> str:
+    return str(e.get("title_raw") or e.get("key") or e.get("event") or "event")
+
+
+class NotFound(SourceError):
+    """The controller doesn't have this endpoint (moved in a newer Network version)."""

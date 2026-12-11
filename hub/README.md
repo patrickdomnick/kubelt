@@ -76,7 +76,7 @@ To build on the NAS instead of pulling, copy the whole `hub/` folder and run `do
 | `GITHUB_TOKEN` | github.com → Settings → Developer settings → Personal access tokens → **Tokens (classic)**. Scopes: `notifications`, `repo` (private repos' Actions), `read:project`. |
 | `UNIFI_API_KEY` | UniFi Network → Settings → Control Plane → Integrations → **Create API Key**. |
 | `UNIFI_USERNAME`, `UNIFI_PASSWORD` | Optional. Only needed if your Network version refuses the API key on the classic endpoints (WAN rate, alarms, IPS). Use a **local-only** admin without 2FA. |
-| `SYNOLOGY_USERNAME`, `SYNOLOGY_PASSWORD` | DSM → Control Panel → User → Create. Add the user to **administrators** (storage info needs it), deny it all shared folders and apps except DSM, and leave 2-step verification off for it. |
+| `SYNOLOGY_USERNAME`, `SYNOLOGY_PASSWORD` | DSM → Control Panel → User & Group → Create a normal user (**not** an administrator) with 2-step verification off. Under Applications allow only **DSM**, ideally "by IP" for your LAN; deny every shared folder. Then select the user → **Delegate** → tick **System monitoring**: that covers CPU/RAM, volumes and disks (Info Center) and notifications. The hub signs in with the session name `webui`, the only one DSM accepts for a non-admin. |
 | `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD` | myaccount.google.com → Security → 2-Step Verification (must be on) → **App passwords**. |
 | `OUTLOOK_CLIENT_ID` | entra.microsoft.com → App registrations → New registration. Supported account types: **Personal Microsoft accounts only** (or "any … and personal"). Under Authentication, set **Allow public client flows** to Yes. Under API permissions, add Microsoft Graph → Delegated → `Mail.ReadBasic`. Copy the Application (client) ID. |
 

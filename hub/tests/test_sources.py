@@ -170,6 +170,34 @@ async def test_unifi_login_only_counts_clients_from_health(fake_api, make_hub):
     assert hub.store.metric_doc("unifi.devices.offline")["status"] == "alert"
 
 
+async def test_unifi_network11_reads_alarms_and_threats_from_system_log(fake_api, make_hub):
+    classic = "/proxy/network/api/s/default"
+    fake_api.add("GET", f"{classic}/stat/health", "unifi_health.json")
+    fake_api.add("GET", f"{classic}/stat/device-basic", "unifi_device_basic.json")
+    fake_api.add("GET", f"{classic}/stat/alarm", 404)  # gone in Network 11
+    fake_api.add("POST", f"{classic}/stat/ips/event", 404)
+    log = "/proxy/network/v2/api/site/default/system-log"
+    fake_api.add("POST", f"{log}/critical", [{"title_raw": "Gateway restarted", "category": "SYSTEM"}])
+    fake_api.add("POST", f"{log}/all", {"data": [
+        {"category": "SECURITY", "severity": "VERY_HIGH", "title_raw": "Threat Detected and Blocked"},
+        {"category": "SECURITY", "severity": "HIGH", "title_raw": "Threat Detected and Blocked"},
+        {"category": "CLIENT_DEVICES", "severity": "LOW", "title_raw": "Client connected"},
+    ], "total_element_count": 3})
+    hub = await make_hub({"sources": {"unifi": {"url": fake_api.url}}},
+                         env={"UNIFI_USERNAME": "hub", "UNIFI_PASSWORD": "pw"})
+    src = hub.sources["unifi"]
+    await src.poll_once()
+    await src.close()
+    assert src.state.status == "ok", src.state.message
+    s = hub.store
+    assert s.metric_doc("unifi.alarms")["value"] == 1
+    assert s.list_doc("unifi.alarms")["items"] == [{"text": "Gateway restarted", "status": "warn"}]
+    assert s.metric_doc("unifi.ips")["value"] == 2 and s.metric_doc("unifi.ips")["status"] == "warn"
+    assert s.list_doc("unifi.ips")["items"][0]["status"] == "alert"  # VERY_HIGH
+    body = json.loads(fake_api.calls(f"{log}/all")[0].body)
+    assert body["pageSize"] == 500 and body["timestampTo"] - body["timestampFrom"] == 24 * 3600 * 1000
+
+
 # ---- Synology ---------------------------------------------------------------------------------
 
 
@@ -181,12 +209,13 @@ async def test_synology(fake_api, make_hub):
         if request.method == "POST":
             form = await request.post()
             assert form["api"] == "SYNO.API.Auth" and form["account"] == "kublet" and form["passwd"] == "pw"
+            assert form["session"] == "webui"  # non-admins may only sign in to an app's session
             return web.json_response(fixture("synology_login.json"))
         assert q["_sid"] == "FAKE-SID-1"
         calls["n"] += 1
         if calls["n"] == 1:  # first call: session expired -> re-login and retry
             return web.json_response(fixture("synology_session_expired.json"))
-        name = {"SYNO.Storage.CGI.Storage": "synology_storage.json",
+        name = {"SYNO.Core.System": "synology_storage.json",
                 "SYNO.Core.System.Utilization": "synology_utilization.json",
                 "SYNO.Core.DSMNotify": "synology_notify.json"}[q["api"]]
         return web.json_response(fixture(name))
