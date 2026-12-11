@@ -125,7 +125,7 @@ A cube whose **Managed by** setting holds a feed URL (`https://<host>/f/<token>`
    "firmware": {"version": "0.3.1", "size": 1247600, "sha256": "<hex>"}}
   ```
 
-- **Settings:** a `settingsRev` the cube hasn't applied yet replaces its settings. The cube's name, feed URL and WiFi always stay, so a feed can't lock a cube out.
+- **Settings:** a `settingsRev` the cube hasn't applied yet replaces its settings. The cube remembers the revision together with the feed URL, so pointing a cube at another feed always applies that feed's settings, even if both are at the same revision (fixed in 0.3.1). The cube's name, feed URL and WiFi always stay, so a feed can't lock a cube out.
 - **Firmware:** a `version` different from the running one is downloaded from `<feed>/fw.bin`. The cube checks the size and sha256 before installing it and restarting; on a mismatch it installs nothing. The display shows the progress. Publishing an older version rolls cubes back.
 - **Certificates:** https requests to the feed's host are checked against Let's Encrypt's ISRG Root X1 and X2 (`src/roots.h`). The clock is set over NTP first, so the first check after boot can take a few seconds. Other https URLs (LAN servers) are not checked. Let's Encrypt's newer roots currently chain to X1/X2; if that ever changes, ship new roots with a firmware update before the old chain goes away.
 - **Publishing:** `uv run --script tools/dev publish kubelt` builds and puts the firmware on the `test` channel of the hub's shared folder. Point your own cube's feed at `test`. Once it has updated and runs well, `tools/dev publish kubelt --channel stable --from test` promotes it to the family cubes.

@@ -9,7 +9,7 @@
 #include "fetch.h"
 #include "settings.h"
 
-#define KUBELT_VERSION "0.3.0"
+#define KUBELT_VERSION "0.3.1"
 
 enum class Mode { Station, Portal };
 

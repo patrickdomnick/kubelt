@@ -185,7 +185,9 @@ bool installFirmware(const String& base, const String& version, uint32_t size, c
 }
 
 // Feed settings: name, managed URL (and WiFi, which lives elsewhere) stay.
-void takeFeedSettings(JsonObject so, long rev) {
+// srev is the revision applied from the feed at sbase: a revision number only means something
+// for the feed that issued it, so a new feed URL always gets its settings applied.
+void takeFeedSettings(JsonObject so, long rev, const String& base) {
   String name, managed;
   {
     DataLock lock;
@@ -204,6 +206,7 @@ void takeFeedSettings(JsonObject so, long rev) {
     return;
   }
   nvsPut("srev", rev);
+  nvsPut("sbase", base);
   Lock l;
   delete pending;
   pending = next;
@@ -253,7 +256,8 @@ bool check(const String& base, bool safeMode) {
 
   if (!safeMode && doc["settings"].is<JsonObject>()) {
     long rev = doc["settingsRev"] | 0L;
-    if (rev != nvsLong("srev", -1)) takeFeedSettings(doc["settings"].as<JsonObject>(), rev);
+    if (rev != nvsLong("srev", -1) || nvsString("sbase") != base)
+      takeFeedSettings(doc["settings"].as<JsonObject>(), rev, base);
   }
 
   JsonObjectConst fw = doc["firmware"];
