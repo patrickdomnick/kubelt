@@ -156,6 +156,6 @@ async def test_deny_middleware_refuses_docker_bridge_clients(make_hub):
 
     r = await call("172.30.99.2")      # the frame's network
     assert r.status == 403 and json.loads(r.text) == {"error": "forbidden from this network"}
-    assert (await call("192.168.1.88")).status == 200   # a LAN client
+    assert (await call("192.0.2.10")).status == 200   # a LAN client
     assert (await call("127.0.0.1")).status == 200      # loopback (healthcheck) is never refused
-    assert handled == ["192.168.1.88", "127.0.0.1"]
+    assert handled == ["192.0.2.10", "127.0.0.1"]
