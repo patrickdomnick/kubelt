@@ -150,6 +150,24 @@ class FamilyDir:
     def save_feeds(self, feeds: dict[str, dict]) -> None:
         write_json(self.feeds_path, {"feeds": feeds})
 
+    def upgrade_feeds(self) -> list[str]:
+        """Feeds made before the cube could page through photos show {feed}/frame.jpg: switch
+        their image screens to the slideshow URL (and bump settingsRev so cubes take it)."""
+        feeds = self.feeds()
+        upgraded = []
+        for name, feed in feeds.items():
+            screens = (feed.get("settings") or {}).get("screens")
+            hits = [s for s in screens or [] if isinstance(s, dict) and s.get("url") == OLD_FRAME_URL]
+            if not hits:
+                continue
+            for s in hits:
+                s["url"] = SLIDESHOW_URL
+            feed["settingsRev"] = int(feed.get("settingsRev", 0)) + 1
+            upgraded.append(name)
+        if upgraded:
+            self.save_feeds(feeds)
+        return upgraded
+
     def create_feed(self, name: str, slide_seconds: int = DEFAULT_SLIDE_SECONDS,
                     channel: str = DEFAULT_CHANNEL) -> str:
         """Add a feed and return its raw token (shown once, never stored)."""
@@ -305,6 +323,13 @@ def clamp(value: Any, lo: int, hi: int) -> int:
     return max(lo, min(hi, v))
 
 
+# {n} is filled in by the cube (firmware >= 0.3.2): it pages through the slides itself, so the
+# button steps to the next photo and the header shows "3/5". The frame's own clock picks the
+# slide for older firmware, which sends {n} as it is.
+SLIDESHOW_URL = "{feed}/slide/{n}.jpg"
+OLD_FRAME_URL = "{feed}/frame.jpg"
+
+
 def default_settings(slide_seconds: int) -> dict:
     """The cube settings a feed starts with: one image screen showing the feed's frame."""
     return {
@@ -315,7 +340,7 @@ def default_settings(slide_seconds: int) -> dict:
             "type": "image",
             "label": "Photos",
             "title": "Photos",  # the firmware's own name for a screen's label
-            "url": "{feed}/frame.jpg",
+            "url": SLIDESHOW_URL,
             "every": slide_seconds,
         }],
     }

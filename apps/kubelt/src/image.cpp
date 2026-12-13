@@ -79,19 +79,21 @@ String problem(const JpegInfo& info) {
 
 // GET url into path, at most MAX_IMAGE_BYTES. Returns the HTTP code (304 =
 // unchanged), or -1 with err set.
-int download(const ScreenCfg& cfg, const char* path, const String& etag,
+// slide/slides: the X-Slide / X-Slides headers, -1 when the server sent none.
+int download(const ScreenCfg& cfg, const String& url, const char* path, const String& etag,
              const String& lastModified, String& newEtag, String& newLastMod,
-             uint32_t& bytes, String& err) {
+             uint32_t& bytes, String& err, int& slide, int& slides) {
   WiFiClient plain;
   WiFiClientSecure secure;
   HTTPClient http;
-  if (!net::open(http, plain, secure, cfg.url, err)) return -1;
+  slide = slides = -1;
+  if (!net::open(http, plain, secure, url, err)) return -1;
   http.setConnectTimeout(4000);
   http.setTimeout(8000);
   http.useHTTP10(true);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-  const char* keep[] = {"ETag", "Last-Modified"};
-  http.collectHeaders(keep, 2);
+  const char* keep[] = {"ETag", "Last-Modified", "X-Slide", "X-Slides"};
+  http.collectHeaders(keep, 4);
   http.addHeader("Accept", "image/jpeg");
   if (cfg.auth.length()) http.addHeader("Authorization", cfg.auth);
   if (etag.length()) http.addHeader("If-None-Match", etag);
@@ -102,6 +104,10 @@ int download(const ScreenCfg& cfg, const char* path, const String& etag,
     err = net::connectError(secure);
     http.end();
     return -1;
+  }
+  if (http.hasHeader("X-Slides")) {
+    slides = http.header("X-Slides").toInt();
+    slide = http.header("X-Slide").toInt();
   }
   if (code == HTTP_CODE_NOT_MODIFIED) {
     http.end();
@@ -246,16 +252,27 @@ bool fetch(const ScreenCfg& cfg, int index, ScreenState& st, bool& changed) {
   }
   if (st.imageVersion == 0) restore(cfg, index, st);
 
+  String url = cfg.url;
+  if (slideshow(cfg)) {
+    // Every refresh (timer or button) moves on one slide, once the count is known.
+    if (st.slides > 0) st.slide = (st.slide + 1) % st.slides;
+    url.replace("{n}", String(st.slide));
+  }
   String tmp = tmpPath(index);
   String etag, lastMod;
   uint32_t bytes = 0;
   String err;
+  int slide, slides;
   bool have = st.imageVersion > 0;
-  int code = download(cfg, tmp.c_str(), have ? st.etag : String(), have ? st.lastModified : String(),
-                      etag, lastMod, bytes, err);
+  int code = download(cfg, url, tmp.c_str(), have ? st.etag : String(), have ? st.lastModified : String(),
+                      etag, lastMod, bytes, err, slide, slides);
   if (code < 0) {
     st.error = err;
     return false;
+  }
+  if (slides > 0 && slides < 10000 && slide >= 0 && slide < slides) {
+    st.slides = slides;
+    st.slide = slide;  // the server's word: it wraps and puts "show now" messages first
   }
   if (code == HTTP_CODE_NOT_MODIFIED) {
     st.error = "";
@@ -319,7 +336,10 @@ bool test(const ScreenCfg& cfg, String& summary, String& err) {
   }
   String etag, lastMod;
   uint32_t bytes = 0;
-  int code = download(cfg, TEST_PATH, String(), String(), etag, lastMod, bytes, err);
+  int slide, slides;
+  String url = cfg.url;
+  url.replace("{n}", "0");
+  int code = download(cfg, url, TEST_PATH, String(), String(), etag, lastMod, bytes, err, slide, slides);
   if (code < 0) return false;
   JpegInfo info = inspect(TEST_PATH);
   LittleFS.remove(TEST_PATH);
@@ -332,7 +352,12 @@ bool test(const ScreenCfg& cfg, String& summary, String& err) {
   summary = "JPEG " + String(info.w) + "x" + String(info.h) + ", " + String(bytes / 1024) + " KB";
   if (s) summary += ", shown at 1/" + String(1 << s);
   summary += etag.length() || lastMod.length() ? ", updates detected" : ", no ETag: re-downloads every time";
+  if (slides > 0) summary += ", slideshow of " + String(slides);
   return true;
+}
+
+bool slideshow(const ScreenCfg& cfg) {
+  return cfg.type == ScreenType::Image && cfg.url.indexOf("{n}") >= 0;
 }
 
 bool draw(int index, const ScreenState& st) {

@@ -52,6 +52,8 @@ struct ScreenState {
   uint32_t imageVersion = 0;  // bumped when a new picture is stored
   uint32_t imageBytes = 0;
   uint16_t imageW = 0, imageH = 0;
+  uint16_t slide = 0;    // slideshow ("{n}" in the URL): the slide shown
+  uint16_t slides = 0;   //   and how many the server has (X-Slides); 0 = not known yet
 
   String error;          // last error, empty after a good fetch
   unsigned long lastAttempt = 0;

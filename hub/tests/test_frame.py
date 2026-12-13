@@ -267,3 +267,43 @@ def test_frame_imports_only_stdlib_and_aiohttp():
             assert node.level == 0, "frame.py must not import other kublet_hub modules"
             roots.add(node.module.split(".")[0])
     assert roots - set(sys.stdlib_module_names) - {"__future__"} == {"aiohttp"}
+
+
+async def test_numbered_slides_wrap_and_report_count(client):
+    seen = []
+    for n in (0, 1, 2, 3, 7):
+        r = await client.get(f"/f/{TOKEN}/slide/{n}.jpg")
+        assert r.status == 200 and r.headers["X-Slides"] == "3"
+        assert r.headers["X-Slide"] == str(n % 3)
+        seen.append(await r.read())
+    assert seen[0] != seen[1] != seen[2] and seen[3] == seen[0] and seen[4] == seen[1]
+    etag = (await client.get(f"/f/{TOKEN}/slide/1.jpg")).headers["ETag"]
+    r = await client.get(f"/f/{TOKEN}/slide/1.jpg", headers={"If-None-Match": etag})
+    assert r.status == 304 and r.headers["X-Slides"] == "3"
+    # a cube too old to fill in {n} gets the time-based slide, like frame.jpg
+    old = await client.get(f"/f/{TOKEN}/slide/{{n}}.jpg")
+    assert old.status == 200 and await old.read() == await (await client.get(f"/f/{TOKEN}/frame.jpg")).read()
+    assert (await client.get(f"/f/{OTHER}/slide/0.jpg")).status == 404
+
+
+def test_numbered_slide_yields_to_show_now(tmp_path):
+    fs = FrameServer(tmp_path, None, PUBLIC)
+    index = {"slides": [{"id": IDS[0], "kind": "photo"}, {"id": IDS[1], "kind": "photo"},
+                        {"id": IDS[2], "kind": "page", "show_now": True, "start": 1000}]}
+    assert fs.pick_slide(index, 60, 1010, n=1) == IDS[2]       # just started: shown whatever n
+    assert [fs.pick_slide(index, 60, 2000, n=k) for k in range(3)] == [IDS[2], IDS[0], IDS[1]]
+
+
+def test_upgrade_feeds_switches_old_frame_url(tmp_path):
+    from kublet_hub.family import OLD_FRAME_URL, SLIDESHOW_URL, FamilyDir
+
+    fam = FamilyDir(tmp_path)
+    fam.save_feeds({"oma": {"settingsRev": 3, "settings": {"screens": [
+        {"type": "image", "url": OLD_FRAME_URL, "every": 60}, {"type": "image", "url": "{feed}/other.jpg"}]}},
+        "new": {"settingsRev": 1, "settings": {"screens": [{"type": "image", "url": SLIDESHOW_URL}]}}})
+    assert fam.upgrade_feeds() == ["oma"]
+    feeds = fam.feeds()
+    assert feeds["oma"]["settingsRev"] == 4
+    assert [s["url"] for s in feeds["oma"]["settings"]["screens"]] == [SLIDESHOW_URL, "{feed}/other.jpg"]
+    assert feeds["new"]["settingsRev"] == 1
+    assert fam.upgrade_feeds() == []

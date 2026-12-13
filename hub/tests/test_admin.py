@@ -170,7 +170,7 @@ async def test_admin_flow_end_to_end(setup, aiohttp_client, aiohttp_server):
     m = await (await fc.get(f"/f/{token}/manifest.json", headers=ua)).json()
     assert m["firmware"] == {"version": "0.3.0", "size": len(image), "sha256": hashlib.sha256(image).hexdigest()}
     assert m["settingsRev"] == 3 and m["settings"]["brightness"] == 90
-    assert m["settings"]["screens"][0]["url"] == f"{PUBLIC}/f/{token}/frame.jpg"
+    assert m["settings"]["screens"][0]["url"] == f"{PUBLIC}/f/{token}/slide/{{n}}.jpg"
     assert m["settings"]["screens"][0]["every"] == 45
     binr = await fc.get(f"/f/{token}/fw.bin", headers=ua)
     assert int(binr.headers["Content-Length"]) == len(image) and await binr.read() == image

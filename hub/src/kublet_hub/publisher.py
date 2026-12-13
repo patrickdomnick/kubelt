@@ -193,6 +193,8 @@ class Publisher:
     def publish_all(self) -> dict[str, bool]:
         """Publish every feed in feeds.json; returns {feed: changed}."""
         now = self.clock()
+        for name in self.family.upgrade_feeds():
+            log.info("feed %s: image screen now pages through the slides", name)
         messages = self.family.messages()
         changed = {name: self.publish_feed(name, messages, now) for name in self.family.feeds()}
         self.last_run = now

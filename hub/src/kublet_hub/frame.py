@@ -7,6 +7,8 @@ reaches it as ``https://<public>/f/<token>/...`` through the NAS reverse proxy.
 Routes (GET and HEAD only; anything else is a bare 404, other methods 405):
 
     /f/{token}/frame.jpg       the slide shown right now (strong ETag, 304)
+    /f/{token}/slide/{n}.jpg   slide n of the rotation (n wraps; X-Slide/X-Slides headers), so
+                               a cube can page through the photos itself (firmware >= 0.3.2)
     /f/{token}/manifest.json   {"firmware": {...}|null, "settingsRev": n, "settings": {...}}
     /f/{token}/fw.bin          the feed channel's firmware image
     /healthz                   {"ok": true}
@@ -213,9 +215,9 @@ class FrameServer:
         doc = self._json(self.feed_dir / name / "index.json")
         return doc if isinstance(doc, dict) else {}
 
-    def pick_slide(self, index: dict, slide_seconds: int, now: float) -> str | None:
-        """The slide id for ``now``: show-now pages first, then the rotation, one slot per
-        ``slide_seconds``; a show-now page that just started is shown at once."""
+    def sequence(self, index: dict, slide_seconds: int, now: float) -> tuple[list[dict], str | None]:
+        """The slides live at ``now`` (show-now pages first), and the show-now page that just
+        started, if any: it is shown for one ``slide_seconds`` whatever is asked for."""
         entries = []
         for e in index.get("slides") or []:
             if not isinstance(e, dict) or not ID_RE.match(str(e.get("id", ""))):
@@ -224,16 +226,24 @@ class FrameServer:
             if (start is not None and now < start) or (end is not None and now >= end):
                 continue
             entries.append(e)
-        if not entries:
-            return None
         first = [e for e in entries if e.get("show_now")]
         rest = [e for e in entries if not e.get("show_now")]
         for e in first:
             began = _num(e.get("start"))
             if began is not None and 0 <= now - began < slide_seconds:
-                return e["id"]
-        seq = first + rest
-        return seq[int(now // slide_seconds) % len(seq)]["id"]
+                return first + rest, e["id"]
+        return first + rest, None
+
+    def pick_slide(self, index: dict, slide_seconds: int, now: float, n: int | None = None) -> str | None:
+        """The slide id for ``now``: a show-now page that just started, else slide ``n`` of the
+        rotation (wrapping), else the one whose ``slide_seconds`` slot ``now`` falls in."""
+        seq, urgent = self.sequence(index, slide_seconds, now)
+        if not seq:
+            return None
+        if urgent:
+            return urgent
+        pos = n if n is not None else int(now // slide_seconds)
+        return seq[pos % len(seq)]["id"]
 
     def read_slide(self, name: str, slide_id: str) -> bytes | None:
         try:
@@ -322,13 +332,25 @@ def frame_of(request: web.Request) -> FrameServer:
 
 
 async def frame_jpg(request: web.Request) -> web.StreamResponse:
+    return await _serve_slide(request, None)
+
+
+async def slide_jpg(request: web.Request) -> web.StreamResponse:
+    raw = request.match_info["n"]
+    # Anything but a number (a cube too old to fill in {n}) gets the time-based slide.
+    n = int(raw) if raw.isdigit() and len(raw) <= 6 else None
+    return await _serve_slide(request, n)
+
+
+async def _serve_slide(request: web.Request, n: int | None) -> web.StreamResponse:
     fs = frame_of(request)
     name, feed = fs.resolve(request)
     slide_seconds = max(5, int(feed.get("slide_seconds") or 60))
     now = fs.clock()
     for _ in range(2):  # the publisher may have pruned the slide we picked: re-read once
         index = fs.index(name)
-        slide_id = fs.pick_slide(index, slide_seconds, now)
+        seq, _urgent = fs.sequence(index, slide_seconds, now)
+        slide_id = fs.pick_slide(index, slide_seconds, now, n)
         if slide_id is None:
             raise web.HTTPNotFound()
         data = fs.read_slide(name, slide_id)
@@ -338,7 +360,8 @@ async def frame_jpg(request: web.Request) -> web.StreamResponse:
     else:
         raise web.HTTPNotFound()
     etag = f'"{slide_id[:32]}"'
-    headers = {"ETag": etag, "Cache-Control": "no-cache"}
+    pos = next((i for i, e in enumerate(seq) if e["id"] == slide_id), 0)
+    headers = {"ETag": etag, "Cache-Control": "no-cache", "X-Slide": str(pos), "X-Slides": str(len(seq))}
     if _etag_matches(request.headers.get("If-None-Match"), etag):
         return web.Response(status=304, headers=headers)
     return web.Response(body=data, content_type="image/jpeg", headers=headers)
@@ -389,6 +412,7 @@ def make_frame_app(server: FrameServer) -> web.Application:
     app[FRAME_KEY] = server
     app.on_response_prepare.append(_on_prepare)
     app.router.add_get("/f/{token}/frame.jpg", frame_jpg, name="frame.jpg")
+    app.router.add_get("/f/{token}/slide/{n:[^/]+}.jpg", slide_jpg, name="slide.jpg")
     app.router.add_get("/f/{token}/manifest.json", manifest_json, name="manifest.json")
     app.router.add_get("/f/{token}/fw.bin", fw_bin, name="fw.bin")
     app.router.add_get("/healthz", healthz, name="healthz")

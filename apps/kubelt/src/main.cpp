@@ -53,6 +53,7 @@ static unsigned long portalSince = 0;
 static int nextFetch = 0;
 static uint32_t cfgGen = 0;              // bumped on every settings change
 static volatile int pendingJump = -1;    // screen that just turned "alert"
+static volatile int slideNudge = -1;     // slideshow screen whose next slide the button asked for
 static int drawnImage = -1;              // image screen currently on the display
 static uint32_t drawnImageVersion = 0;
 static bool drawnImageError = false;
@@ -107,7 +108,16 @@ static bool drawImageScreen(const ScreenCfg& sc, const ScreenState& st) {
     return true;
   }
   if (!image::draw(current, st)) return false;
-  if (err) render::tft().fillCircle(229, 11, 5, TFT_RED);  // last fetch failed
+  TFT_eSPI& tft = render::tft();
+  if (image::slideshow(sc) && st.slides > 1) {  // "3/5", like the page counter of other screens
+    String page = String(st.slide + 1) + "/" + st.slides;
+    tft.setTextFont(2);
+    int w = tft.textWidth(page);
+    tft.fillRoundRect(214 - w, 3, w + 10, 18, 4, TFT_BLACK);
+    tft.setTextColor(TFT_WHITE, TFT_BLACK);
+    tft.drawString(page, 219 - w, 4);
+  }
+  if (err) tft.fillCircle(229, 11, 5, TFT_RED);  // last fetch failed
   drawnImage = current;
   drawnImageVersion = st.imageVersion;
   drawnImageError = err;
@@ -169,7 +179,10 @@ static void fetchTask(void*) {
     {
       DataLock lock;
       unsigned long now = millis();
-      for (int k = 0; k < cfg.count; k++) {
+      int nudge = slideNudge;
+      slideNudge = -1;
+      if (nudge >= 0 && nudge < cfg.count) i = nudge;  // button: next slide now
+      for (int k = 0; i < 0 && k < cfg.count; k++) {
         int idx = (nextFetch + k) % cfg.count;
         const ScreenState& st = states[idx];
         if (st.attempted && now - st.lastAttempt < cfg.screens[idx].everySec * 1000UL) continue;
@@ -233,8 +246,17 @@ static void handleButton() {
     if (!longFired && now - downAt > 40) {
       if (showInfo) {
         showInfo = false;
-      } else if (cfg.count > 1) {
-        current = (current + 1) % cfg.count;
+      } else {
+        // A slideshow takes the press itself (next photo) until its last slide;
+        // after that, or on any other screen, the press goes to the next screen.
+        DataLock lock;
+        bool show = current < cfg.count && image::slideshow(cfg.screens[current]) &&
+                    states[current].slides > 1;
+        if (show && (cfg.count == 1 || states[current].slide + 1 < states[current].slides)) {
+          slideNudge = current;
+        } else if (cfg.count > 1) {
+          current = (current + 1) % cfg.count;
+        }
       }
       lastRotate = now;
       redrawNeeded = true;

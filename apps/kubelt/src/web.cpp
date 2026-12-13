@@ -52,6 +52,7 @@ String summarize(const ScreenCfg& c, const ScreenState& st) {
     case ScreenType::Image:
       s = String(st.imageW) + "x" + String(st.imageH) + " JPEG";
       if (st.imageBytes) s += ", " + String(st.imageBytes / 1024) + " KB";
+      if (st.slides) s += ", slide " + String(st.slide + 1) + "/" + String(st.slides);
       break;
     default:
       s = st.text.length() ? st.text : formatNumber(st.value, c.decimals);

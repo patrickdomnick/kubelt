@@ -31,6 +31,12 @@ bool fetch(const ScreenCfg& cfg, int index, ScreenState& st, bool& changed);
 void commit(const ScreenCfg& cfg, int index, ScreenState& st);
 void discard(int index);
 
+// A URL containing "{n}" is a slideshow: the cube fills in the slide number,
+// steps to the next slide at every refresh (and on a button press), and the
+// server's X-Slide / X-Slides headers say which slide it got and how many
+// there are, so the display can show "3/5".
+bool slideshow(const ScreenCfg& cfg);
+
 // Remove stored images that no screen uses any more.
 void prune(const Settings& s);
 
