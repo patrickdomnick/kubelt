@@ -35,7 +35,8 @@ class Rendered:
 
 
 def render_jpeg(data: bytes, fit: str = "cover",
-                overlay: Optional[Callable[[Image.Image], Image.Image]] = None) -> bytes:
+                overlay: Optional[Callable[[Image.Image], Image.Image]] = None,
+                max_bytes: int = MAX_BYTES) -> bytes:
     """Decode any Pillow-readable image and return a 240x240 baseline JPEG under MAX_BYTES.
 
     ``overlay`` gets the finished 240x240 RGB picture and returns the one to encode (the photo
@@ -63,15 +64,15 @@ def render_jpeg(data: bytes, fit: str = "cover",
         out = ImageOps.fit(img, (SIZE, SIZE), Image.Resampling.LANCZOS)
     if overlay is not None:
         out = overlay(out).convert("RGB")
-    return encode_jpeg(out)
+    return encode_jpeg(out, max_bytes)
 
 
-def encode_jpeg(out: Image.Image) -> bytes:
-    """A 240x240 RGB picture as a baseline JPEG (SOF0, optimized, 4:2:0) under MAX_BYTES."""
+def encode_jpeg(out: Image.Image, max_bytes: int = MAX_BYTES) -> bytes:
+    """A 240x240 RGB picture as a baseline JPEG (SOF0, optimized, 4:2:0) under max_bytes."""
     for q in QUALITIES:
         buf = io.BytesIO()
         out.save(buf, "JPEG", quality=q, progressive=False, optimize=True, subsampling=2)
-        if buf.tell() <= MAX_BYTES:
+        if buf.tell() <= max_bytes:
             return buf.getvalue()
     return buf.getvalue()  # 240x240 at q25 is far below 40 KB in practice
 

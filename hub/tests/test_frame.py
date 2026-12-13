@@ -286,12 +286,16 @@ async def test_numbered_slides_wrap_and_report_count(client):
     assert (await client.get(f"/f/{OTHER}/slide/0.jpg")).status == 404
 
 
-def test_numbered_slide_yields_to_show_now(tmp_path):
+def test_numbered_slides_stay_put_and_announce_show_now(tmp_path):
     fs = FrameServer(tmp_path, None, PUBLIC)
     index = {"slides": [{"id": IDS[0], "kind": "photo"}, {"id": IDS[1], "kind": "photo"},
                         {"id": IDS[2], "kind": "page", "show_now": True, "start": 1000}]}
-    assert fs.pick_slide(index, 60, 1010, n=1) == IDS[2]       # just started: shown whatever n
-    assert [fs.pick_slide(index, 60, 2000, n=k) for k in range(3)] == [IDS[2], IDS[0], IDS[1]]
+    # a cube keeps slide n as slide n: no override, the message is first in the rotation
+    assert [fs.pick_slide(index, 60, 1010, n=k) for k in range(3)] == [IDS[2], IDS[0], IDS[1]]
+    assert fs.pick_slide(index, 60, 1010) == IDS[2]            # frame.jpg: shown at once
+    seq, _ = fs.sequence(index, 60, 1010)
+    assert fs.show_now(seq, 1010) == "0 1000"
+    assert fs.show_now(seq, 1000 + 900) is None                # announced for 15 minutes only
 
 
 def test_upgrade_feeds_switches_old_frame_url(tmp_path):
@@ -307,3 +311,33 @@ def test_upgrade_feeds_switches_old_frame_url(tmp_path):
     assert [s["url"] for s in feeds["oma"]["settings"]["screens"]] == [SLIDESHOW_URL, "{feed}/other.jpg"]
     assert feeds["new"]["settingsRev"] == 1
     assert fam.upgrade_feeds() == []
+
+
+async def test_slides_json_lists_etags_matching_the_slides(client):
+    r = await client.get(f"/f/{TOKEN}/slides.json")
+    assert r.status == 200
+    doc = await r.json()
+    assert doc["n"] == 3 and doc["showNow"] is None
+    for n in range(3):
+        slide = await client.get(f"/f/{TOKEN}/slide/{n}.jpg")
+        assert slide.headers["ETag"] == doc["etags"][n]
+    again = await client.get(f"/f/{TOKEN}/slides.json", headers={"If-None-Match": r.headers["ETag"]})
+    assert again.status == 304
+    assert (await client.get(f"/f/{OTHER}/slides.json")).status == 404
+
+
+def test_family_slides_fit_the_cube_cache():
+    import io
+    import random
+
+    from PIL import Image
+
+    from kublet_hub.images import render_jpeg
+    from kublet_hub.publisher import SLIDE_MAX_BYTES
+
+    rnd = random.Random(1)
+    noisy = Image.new("RGB", (800, 600))
+    noisy.putdata([(rnd.randrange(256), rnd.randrange(256), rnd.randrange(256)) for _ in range(800 * 600)])
+    buf = io.BytesIO()
+    noisy.save(buf, "PNG")
+    assert len(render_jpeg(buf.getvalue(), "cover", max_bytes=SLIDE_MAX_BYTES)) <= SLIDE_MAX_BYTES

@@ -8,7 +8,11 @@ Routes (GET and HEAD only; anything else is a bare 404, other methods 405):
 
     /f/{token}/frame.jpg       the slide shown right now (strong ETag, 304)
     /f/{token}/slide/{n}.jpg   slide n of the rotation (n wraps; X-Slide/X-Slides headers), so
-                               a cube can page through the photos itself (firmware >= 0.3.2)
+                               a cube can keep every slide and page through them itself
+                               (firmware >= 0.3.2). X-Show-Now: "<n> <start>" names a "show now"
+                               message from the last SHOW_NOW_SECONDS, for the cube to jump to.
+    /f/{token}/slides.json     {"n": N, "etags": [ETag of slide 0..N-1], "showNow": "<n> <start>"|null}:
+                               one small request tells a cube which stored slides are still current
     /f/{token}/manifest.json   {"firmware": {...}|null, "settingsRev": n, "settings": {...}}
     /f/{token}/fw.bin          the feed channel's firmware image
     /healthz                   {"ok": true}
@@ -50,6 +54,7 @@ FAIL_WINDOW = 60.0       # ... per this many seconds ...
 BLOCK_SECONDS = 600.0    # ... block the client for this long
 SEEN_EVERY = 60.0        # write seen.json at most once a minute
 MAX_TRACKED = 10000      # bound the rate limiter's memory
+SHOW_NOW_SECONDS = 900    # cubes that page themselves jump to a "show now" message this long
 
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -235,15 +240,29 @@ class FrameServer:
         return first + rest, None
 
     def pick_slide(self, index: dict, slide_seconds: int, now: float, n: int | None = None) -> str | None:
-        """The slide id for ``now``: a show-now page that just started, else slide ``n`` of the
-        rotation (wrapping), else the one whose ``slide_seconds`` slot ``now`` falls in."""
+        """Slide ``n`` of the rotation (wrapping) for a cube that pages itself; else (frame.jpg)
+        a show-now page that just started, or the slide whose ``slide_seconds`` slot ``now``
+        falls in."""
         seq, urgent = self.sequence(index, slide_seconds, now)
         if not seq:
             return None
+        if n is not None:
+            return seq[n % len(seq)]["id"]
         if urgent:
             return urgent
-        pos = n if n is not None else int(now // slide_seconds)
-        return seq[pos % len(seq)]["id"]
+        return seq[int(now // slide_seconds) % len(seq)]["id"]
+
+    @staticmethod
+    def show_now(seq: list[dict], now: float) -> str | None:
+        """'<position> <start>' of the newest show-now page that started in the last
+        SHOW_NOW_SECONDS, for cubes that keep the slides and page through them themselves."""
+        best = None
+        for pos, e in enumerate(seq):
+            began = _num(e.get("start"))
+            if e.get("show_now") and began is not None and 0 <= now - began < SHOW_NOW_SECONDS:
+                if best is None or began > best[1]:
+                    best = (pos, int(began))
+        return f"{best[0]} {best[1]}" if best else None
 
     def read_slide(self, name: str, slide_id: str) -> bytes | None:
         try:
@@ -359,12 +378,34 @@ async def _serve_slide(request: web.Request, n: int | None) -> web.StreamRespons
         fs._json_cache.pop(fs.feed_dir / name / "index.json", None)
     else:
         raise web.HTTPNotFound()
-    etag = f'"{slide_id[:32]}"'
+    etag = _slide_etag(slide_id)
     pos = next((i for i, e in enumerate(seq) if e["id"] == slide_id), 0)
     headers = {"ETag": etag, "Cache-Control": "no-cache", "X-Slide": str(pos), "X-Slides": str(len(seq))}
+    urgent_now = fs.show_now(seq, now)
+    if urgent_now:
+        headers["X-Show-Now"] = urgent_now
     if _etag_matches(request.headers.get("If-None-Match"), etag):
         return web.Response(status=304, headers=headers)
     return web.Response(body=data, content_type="image/jpeg", headers=headers)
+
+
+def _slide_etag(slide_id: str) -> str:
+    return f'"{slide_id[:32]}"'
+
+
+async def slides_json(request: web.Request) -> web.StreamResponse:
+    fs = frame_of(request)
+    name, feed = fs.resolve(request)
+    slide_seconds = max(5, int(feed.get("slide_seconds") or 60))
+    now = fs.clock()
+    seq, _urgent = fs.sequence(fs.index(name), slide_seconds, now)
+    doc = {"n": len(seq), "etags": [_slide_etag(e["id"]) for e in seq], "showNow": fs.show_now(seq, now)}
+    body = json.dumps(doc, separators=(",", ":")).encode()
+    etag = f'"{hashlib.sha256(body).hexdigest()[:32]}"'
+    headers = {"ETag": etag, "Cache-Control": "no-cache"}
+    if _etag_matches(request.headers.get("If-None-Match"), etag):
+        return web.Response(status=304, headers=headers)
+    return web.Response(body=body, content_type="application/json", headers=headers)
 
 
 async def manifest_json(request: web.Request) -> web.StreamResponse:
@@ -413,6 +454,7 @@ def make_frame_app(server: FrameServer) -> web.Application:
     app.on_response_prepare.append(_on_prepare)
     app.router.add_get("/f/{token}/frame.jpg", frame_jpg, name="frame.jpg")
     app.router.add_get("/f/{token}/slide/{n:[^/]+}.jpg", slide_jpg, name="slide.jpg")
+    app.router.add_get("/f/{token}/slides.json", slides_json, name="slides.json")
     app.router.add_get("/f/{token}/manifest.json", manifest_json, name="manifest.json")
     app.router.add_get("/f/{token}/fw.bin", fw_bin, name="fw.bin")
     app.router.add_get("/healthz", healthz, name="healthz")

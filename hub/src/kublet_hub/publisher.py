@@ -36,7 +36,10 @@ except ImportError:  # pragma: no cover - pillow-heif is part of the [home] extr
 
 log = logging.getLogger("kublet_hub.publisher")
 
-RENDER_VERSION = 1
+RENDER_VERSION = 2  # 2: slides under SLIDE_MAX_BYTES
+# Family cubes keep the coming slides in 128 KB of flash (4 KB blocks): 12 KB is
+# three blocks, so about eight slides fit. At 240x240 that is quality ~70.
+SLIDE_MAX_BYTES = 12 * 1024
 PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"}
 MAX_PHOTO_BYTES = 60 * 1024 * 1024
 FONT_PATHS = (
@@ -135,7 +138,7 @@ def render_page(text: str, author: str = "", color_seed: str = "") -> bytes:
         small = font(16)
         sig = f"— {author}"
         d.text(((SIZE - small.getlength(sig)) / 2, SIZE - 34), sig, font=small, fill=(210, 220, 235))
-    return encode_jpeg(img)
+    return encode_jpeg(img, SLIDE_MAX_BYTES)
 
 
 # ---- publishing -------------------------------------------------------------------------------
@@ -275,7 +278,7 @@ class Publisher:
                     raise ImageError("larger than 60 MB")
                 data = path.read_bytes()
                 ov = (lambda img: draw_overlay(img, overlay)) if overlay else None
-                atomic_write(target, render_jpeg(data, "cover", overlay=ov))
+                atomic_write(target, render_jpeg(data, "cover", overlay=ov, max_bytes=SLIDE_MAX_BYTES))
             except (ImageError, OSError) as exc:
                 self._bad.add(key)
                 log.warning("skipping %s/%s: %s", path.parent.name, path.name, exc)
