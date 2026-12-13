@@ -109,7 +109,7 @@ Give a cube to family: it shows a photo slideshow and your messages, and updates
 | Files | reads `photos/`, writes `published/` | reads `published/` (read-only), writes only `seen.json` |
 | Image | Debian + Pillow + API clients | Chainguard Python + aiohttp, no shell, non-root, read-only |
 
-The home hub renders every photo into a 240×240 JPEG once a minute and writes it to the shared folder. The frame only hands out those files. A cube asks for `https://<name>.synology.me/f/<token>/frame.jpg` (the current slide), `/manifest.json` (settings and firmware version) and `/fw.bin`. Every other path is a bare `404`. The token is 128 random bits; the hub stores only its SHA-256, and the frame never logs it. After 10 wrong tokens in a minute an address is blocked for 10 minutes.
+The home hub renders every photo into a 240×240 JPEG once a minute and writes it to the shared folder. The frame only hands out those files. A cube asks for `https://<name>.synology.me/f/<token>/slide/<n>.jpg` (slide n, with `X-Slide`/`X-Slides` headers so it can show "3/5" and step on with its button; firmware 0.3.2 or later), `/frame.jpg` (the slide of the moment, for older firmware), `/manifest.json` (settings and firmware version) and `/fw.bin`. Every other path is a bare `404`. The token is 128 random bits; the hub stores only its SHA-256, and the frame never logs it. After 10 wrong tokens in a minute an address is blocked for 10 minutes.
 
 ### 1. The shared folder
 
@@ -190,7 +190,7 @@ Recreate the project (**Container Manager → Project → kublet-hub → Action 
 1. Open `http://<nas-ip>:8199/admin` on your LAN.
 2. **New feed:** a name like `grandma`. The page shows the cube URL `https://ourfamily.synology.me/f/<token>` **once**. Copy it now; the hub keeps only a hash. If it gets lost, **New link** makes another (the old one stops working).
 3. Upload photos into the feed (or copy them into `photos/grandma/`). Within a minute the slides are published.
-4. On the cube, while it is still on your LAN: open its settings page, put the URL into **Managed by**, save. The cube reads its settings from the feed (one image screen showing the slideshow) and from then on updates itself.
+4. On the cube, while it is still on your LAN: open its settings page, put the URL into **Managed by**, save. The cube reads its settings from the feed (one image screen showing the slideshow) and from then on updates itself. A short press on the button shows the next photo; the top right shows which photo of how many.
 5. Give it away. At the new place it only needs WiFi, set through its setup hotspot.
 
 In `/admin` you can also:
@@ -201,7 +201,7 @@ In `/admin` you can also:
 
 ### Security notes
 
-- The frame container has no API keys, runs as uid 65532 with a read-only root filesystem, no capabilities, no shell, 128 MB, 64 processes and half a CPU, and can't open connections. The worst a bug in it can expose is the published slides.
+- The frame container has no API keys, runs as uid 65532 with a read-only root filesystem, no capabilities, no shell and 128 MB of memory, and the hub refuses requests from its network. Its own outgoing connections are blocked only on a best-effort basis on DSM (see step 6). The worst a bug in it can expose is the published slides.
 - Treat a cube URL like a password: whoever has it sees that feed's photos. Use **New link** if one leaks.
 - `/admin` exists only on the LAN hub (port 8199). Never forward 8199.
 

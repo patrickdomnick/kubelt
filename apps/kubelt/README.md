@@ -112,6 +112,8 @@ An empty list shows "All clear".
 
 The URL must return a **baseline JPEG up to 160 KB**. Up to 1920 px is fine: it's scaled down by 1/2, 1/4 or 1/8 to fit and centered. The cube keeps it in its flash storage (the 1.4 MB data partition, as LittleFS). It asks again every *Refresh* seconds with `If-None-Match` / `If-Modified-Since`, so an unchanged image costs one `304`. After a reboot the stored picture shows at once.
 
+**Slideshow (0.3.2):** a URL containing `{n}` is a slideshow. The cube fills in the slide number (0, 1, 2 …) and moves on one slide at every refresh. A short button press shows the next slide at once; only after the last one does the press go to the next screen. The server answers with `X-Slide` (the slide it sent) and `X-Slides` (how many there are), and the picture shows "3/5" next to the status dot. The family feed's frame does this (`/f/<token>/slide/{n}.jpg`).
+
 For anything else (PNG, progressive JPEG, big files, an album), use the hub: `http://<hub>:8199/img?src=<url-encoded URL>`. On the settings page, **Route through hub** does that for you once a hub URL is set.
 
 ## Managed cubes
