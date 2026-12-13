@@ -254,7 +254,7 @@ bool fetch(const ScreenCfg& cfg, int index, ScreenState& st, bool& changed) {
 
   String url = cfg.url;
   if (slideshow(cfg)) {
-    // Every refresh (timer or button) moves on one slide, once the count is known.
+    // Every refresh moves on one slide, once the count is known.
     if (st.slides > 0) st.slide = (st.slide + 1) % st.slides;
     url.replace("{n}", String(st.slide));
   }
@@ -315,7 +315,8 @@ void commit(const ScreenCfg& cfg, int index, ScreenState& st) {
 }
 
 void discard(int index) {
-  if (mounted) LittleFS.remove(tmpPath(index));
+  if (!mounted) return;
+  LittleFS.remove(tmpPath(index));
 }
 
 void prune(const Settings& s) {
@@ -362,11 +363,23 @@ bool slideshow(const ScreenCfg& cfg) {
 
 bool draw(int index, const ScreenState& st) {
   if (!mounted || st.imageVersion == 0) return false;
+  return drawFile(finalPath(index), st.imageW, st.imageH);
+}
+
+String check(const char* path, uint16_t& w, uint16_t& h) {
+  JpegInfo info = inspect(path);
+  w = info.w;
+  h = info.h;
+  return problem(info);
+}
+
+bool drawFile(const String& path, uint16_t imageW, uint16_t imageH) {
+  if (!mounted) return false;
   DrawCtx ctx;
-  ctx.file = LittleFS.open(finalPath(index), "r");
+  ctx.file = LittleFS.open(path, "r");
   if (!ctx.file) return false;
-  uint8_t s = scaleFor(st.imageW, st.imageH);
-  int w = st.imageW >> s, h = st.imageH >> s;
+  uint8_t s = scaleFor(imageW, imageH);
+  int w = imageW >> s, h = imageH >> s;
   ctx.x0 = (240 - w) / 2;
   ctx.y0 = (240 - h) / 2;
   TFT_eSPI& tft = render::tft();

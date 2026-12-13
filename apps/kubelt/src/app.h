@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 // State shared between main.cpp, the fetch task and the web handlers.
 
@@ -9,7 +9,7 @@
 #include "fetch.h"
 #include "settings.h"
 
-#define KUBELT_VERSION "0.3.2"
+#define KUBELT_VERSION "0.3.3"
 
 enum class Mode { Station, Portal };
 
@@ -18,6 +18,7 @@ extern Settings cfg;
 extern ScreenState states[MAX_SCREENS];
 extern Mode mode;
 extern int current;              // screen on display
+extern String buttonLog;         // last button presses and what they did (/api/status)
 extern volatile bool redrawNeeded;
 extern String apName;            // setup hotspot name in portal mode
 extern uint32_t sketchBytes;     // size of the running firmware (measured once: it hashes the image)

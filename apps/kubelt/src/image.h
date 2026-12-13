@@ -1,7 +1,7 @@
 #pragma once
 
 // Image screens: a baseline JPEG fetched from a URL, kept in the (otherwise
-// unused) 1.4 MB "spiffs" data partition as LittleFS, so it survives screen
+// unused) 128 KB "spiffs" data partition as LittleFS, so it survives screen
 // rotation and reboots without holding heap. The cube re-downloads only when
 // the server says the image changed (ETag / Last-Modified, answered by 304).
 //
@@ -14,7 +14,7 @@
 #include "fetch.h"
 #include "settings.h"
 
-#define MAX_IMAGE_BYTES (160 * 1024)
+#define MAX_IMAGE_BYTES (100 * 1024)  // the data partition holds 128 KB
 
 namespace image {
 
@@ -46,5 +46,11 @@ bool test(const ScreenCfg& cfg, String& summary, String& err);
 // Draw screen `index`'s stored image straight to the display, centered and
 // scaled down by 1/2/4/8 if needed. Returns false if there is none.
 bool draw(int index, const ScreenState& st);
+
+// The same for any stored JPEG (the slideshow cache) of the given size.
+bool drawFile(const String& path, uint16_t w, uint16_t h);
+
+// Why a stored file can't be shown ("" if it can), and its size.
+String check(const char* path, uint16_t& w, uint16_t& h);
 
 }  // namespace image

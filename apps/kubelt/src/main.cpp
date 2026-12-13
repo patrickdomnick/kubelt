@@ -23,11 +23,13 @@
 #include "manage.h"
 #include "net.h"
 #include "render.h"
+#include "slides.h"
 #include "settings.h"
 #include "web.h"
 
 #define BUTTON_PIN 19            // active LOW, internal pull-up
 #define LONG_PRESS_MS 1500
+#define SLIDE_SYNC_MS 30000UL  // the cached slideshow refills its window this often
 #define WIFI_TIMEOUT_MS 20000
 #define PORTAL_RETRY_MS (5UL * 60 * 1000)  // retry WiFi when nobody uses the hotspot
 #define FETCH_STACK 12288        // TLS handshake + JSON parsing + a 1 KB copy buffer
@@ -53,12 +55,31 @@ static unsigned long portalSince = 0;
 static int nextFetch = 0;
 static uint32_t cfgGen = 0;              // bumped on every settings change
 static volatile int pendingJump = -1;    // screen that just turned "alert"
-static volatile int slideNudge = -1;     // slideshow screen whose next slide the button asked for
+static uint32_t syncGen = 0;             // cfgGen when the running slideshow sync started
+static unsigned long slideShownAt = 0;   // when the slideshow last moved on
+String buttonLog;                        // last presses and what they did, for /api/status
+
+// With the data lock held.
+static void logButton(const String& what) {
+  buttonLog = String(millis() / 1000) + "s " + what + (buttonLog.length() ? "; " + buttonLog : "");
+  if (buttonLog.length() > 200) buttonLog = buttonLog.substring(0, 200);
+  Serial.printf("Button: %s\n", what.c_str());
+}
 static int drawnImage = -1;              // image screen currently on the display
 static uint32_t drawnImageVersion = 0;
 static bool drawnImageError = false;
 
 // --- callbacks used by web.cpp ---------------------------------------------
+
+// With the data lock (or before the tasks start): the first slideshow screen
+// keeps all its slides in flash (slides.h).
+static void configureSlideshow() {
+  int show = -1;
+  for (int i = 0; i < cfg.count && show < 0; i++) {
+    if (image::slideshow(cfg.screens[i])) show = i;
+  }
+  slides::configure(show, show >= 0 ? cfg.screens[show].url : String());
+}
 
 void applySettings(const Settings& next) {
   {
@@ -69,6 +90,7 @@ void applySettings(const Settings& next) {
     nextFetch = 0;
     cfgGen++;
     image::prune(cfg);
+    configureSlideshow();
   }
   net::configure(cfg.name, cfg.managed);
   render::setBrightness(cfg.brightness);
@@ -107,7 +129,9 @@ static bool drawImageScreen(const ScreenCfg& sc, const ScreenState& st) {
   if (drawnImage == current && drawnImageVersion == st.imageVersion && drawnImageError == err) {
     return true;
   }
-  if (!image::draw(current, st)) return false;
+  bool ok = current == slides::screen() ? image::drawFile(slides::path(st.slide), st.imageW, st.imageH)
+                                         : image::draw(current, st);
+  if (!ok) return false;
   TFT_eSPI& tft = render::tft();
   if (image::slideshow(sc) && st.slides > 1) {  // "3/5", like the page counter of other screens
     String page = String(st.slide + 1) + "/" + st.slides;
@@ -165,6 +189,26 @@ static void draw() {
 // screen's state without the lock; the result is copied back only if the
 // settings did not change meanwhile.
 
+// With the data lock held: show stored slide n of the cached slideshow.
+static bool showSlide(int n) {
+  int i = slides::screen();
+  uint16_t w, h;
+  if (i < 0 || !slides::info(n, w, h)) return false;
+  ScreenState& st = states[i];
+  st.slide = n;
+  st.slides = slides::total();
+  st.imageW = w;
+  st.imageH = h;
+  st.imageVersion++;
+  st.hasValue = true;
+  slides::shown(n);
+  slideShownAt = millis();
+  if (i == current) redrawNeeded = true;
+  return true;
+}
+
+static bool syncStillValid() { return syncGen == cfgGen; }  // called with the data lock
+
 static void fetchTask(void*) {
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(250));
@@ -176,17 +220,20 @@ static void fetchTask(void*) {
     ScreenCfg sc;
     ScreenState* work = nullptr;
     uint32_t gen;
+    bool sync = false;
     {
       DataLock lock;
       unsigned long now = millis();
-      int nudge = slideNudge;
-      slideNudge = -1;
-      if (nudge >= 0 && nudge < cfg.count) i = nudge;  // button: next slide now
-      for (int k = 0; i < 0 && k < cfg.count; k++) {
+      for (int k = 0; k < cfg.count; k++) {
         int idx = (nextFetch + k) % cfg.count;
         const ScreenState& st = states[idx];
-        if (st.attempted && now - st.lastAttempt < cfg.screens[idx].everySec * 1000UL) continue;
+        bool cachedShow = idx == slides::screen();
+        // The cached slideshow checks its server every SLIDE_SYNC_MS; paging
+        // through the stored slides needs no network.
+        uint32_t every = cachedShow ? SLIDE_SYNC_MS : cfg.screens[idx].everySec * 1000UL;
+        if (st.attempted && now - st.lastAttempt < every) continue;
         i = idx;
+        sync = cachedShow;
         break;
       }
       if (i < 0) continue;
@@ -195,12 +242,29 @@ static void fetchTask(void*) {
       nextFetch = (i + 1) % cfg.count;
       states[i].lastAttempt = now;
       states[i].attempted = true;
-      work = new ScreenState(states[i]);
+      if (sync) syncGen = gen;
+      else work = new ScreenState(states[i]);
+    }
+
+    if (sync) {
+      String err;
+      unsigned long t0 = millis();
+      bool ok = slides::sync(sc, syncStillValid, err);
+      DataLock lock;
+      if (gen == cfgGen) {
+        ScreenState& st = states[i];
+        st.error = ok ? "" : err;
+        if (ok) st.lastSuccess = millis();
+        st.slides = slides::total();
+        if (i == current) redrawNeeded = true;
+      }
+      Serial.printf("Slides: %s, %d of %d stored (%lu ms)\n", ok ? "synced" : err.c_str(), slides::cached(),
+                    slides::total(), millis() - t0);
+      continue;
     }
 
     bool changed = false;
-    bool ok = sc.type == ScreenType::Image ? image::fetch(sc, i, *work, changed)
-                                           : fetchScreen(sc, *work);
+    bool ok = sc.type == ScreenType::Image ? image::fetch(sc, i, *work, changed) : fetchScreen(sc, *work);
     work->lastAttempt = millis();
     work->attempted = true;
     {
@@ -225,6 +289,31 @@ static void fetchTask(void*) {
   }
 }
 
+// Main loop, about 5 times a second: the cached slideshow moves on every
+// "Refresh" seconds, jumps to a "show now" message, and shows its first slide
+// as soon as one is stored.
+static void slideshowTick(unsigned long now) {
+  DataLock lock;
+  int i = slides::screen();
+  if (i < 0) return;
+  ScreenState& st = states[i];
+  st.slides = slides::total();
+  int jump = slides::takeShowNow();
+  if (jump >= 0 && showSlide(jump)) {
+    if (current != i) {
+      current = i;
+      lastRotate = now;
+      redrawNeeded = true;
+    }
+    showInfo = false;
+  } else if (st.imageVersion == 0) {
+    showSlide(slides::next(-1));
+  } else if (now - slideShownAt >= cfg.screens[i].everySec * 1000UL) {
+    int n = slides::next(st.slide);
+    if (n < 0 || n == st.slide || !showSlide(n)) slideShownAt = now;
+  }
+}
+
 static void handleButton() {
   static bool down = false;
   static bool longFired = false;
@@ -239,6 +328,7 @@ static void handleButton() {
     downAt = now;
   } else if (pressed && down && !longFired && now - downAt > LONG_PRESS_MS) {
     longFired = true;
+    { DataLock lock; logButton("long"); }
     showInfo = !showInfo;
     redrawNeeded = true;
   } else if (!pressed && down) {
@@ -247,15 +337,19 @@ static void handleButton() {
       if (showInfo) {
         showInfo = false;
       } else {
-        // A slideshow takes the press itself (next photo) until its last slide;
-        // after that, or on any other screen, the press goes to the next screen.
+        // The slideshow takes the press itself (next stored photo, at once)
+        // until its last slide; after that, or on any other screen, the press
+        // goes to the next screen.
         DataLock lock;
-        bool show = current < cfg.count && image::slideshow(cfg.screens[current]) &&
-                    states[current].slides > 1;
-        if (show && (cfg.count == 1 || states[current].slide + 1 < states[current].slides)) {
-          slideNudge = current;
+        int n = current == slides::screen() ? slides::next(states[current].slide) : -1;
+        bool more = n >= 0 && n != states[current].slide && (cfg.count == 1 || n > states[current].slide);
+        if (more && showSlide(n)) {
+          logButton("short: slide " + String(n + 1));
         } else if (cfg.count > 1) {
           current = (current + 1) % cfg.count;
+          logButton("short: next screen");
+        } else {
+          logButton("short: nothing (" + String(states[current].slides) + " slides)");
         }
       }
       lastRotate = now;
@@ -352,6 +446,7 @@ void setup() {
   render::begin(ui);
 
   settings::load(cfg);
+  configureSlideshow();  // stored slides show at once, even before WiFi
   net::configure(cfg.name, cfg.managed);
   render::setBrightness(cfg.brightness);
 
@@ -398,6 +493,11 @@ void loop() {
   }
   handleButton();
   unsigned long now = millis();
+  static unsigned long lastTick = 0;
+  if (mode == Mode::Station && now - lastTick >= 200) {
+    lastTick = now;
+    slideshowTick(now);
+  }
 
   // A minute without crashing: the next crash starts a fresh count.
   if (!markedStable && now > STABLE_AFTER_MS) {

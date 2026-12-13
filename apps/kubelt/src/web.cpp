@@ -1,6 +1,10 @@
 #include "web.h"
 
+#include "slides.h"
+
 #include <DNSServer.h>
+#include <LittleFS.h>
+#include <functional>
 #include <Preferences.h>
 #include <WiFi.h>
 
@@ -53,6 +57,7 @@ String summarize(const ScreenCfg& c, const ScreenState& st) {
       s = String(st.imageW) + "x" + String(st.imageH) + " JPEG";
       if (st.imageBytes) s += ", " + String(st.imageBytes / 1024) + " KB";
       if (st.slides) s += ", slide " + String(st.slide + 1) + "/" + String(st.slides);
+      if (slides::screen() >= 0 && &st == &states[slides::screen()]) s += ", " + String(slides::cached()) + " stored";
       break;
     default:
       s = st.text.length() ? st.text : formatNumber(st.value, c.decimals);
@@ -90,6 +95,30 @@ void handleStatus() {
   doc["uptime"] = millis() / 1000;
   doc["heap"] = ESP.getFreeHeap();
   doc["current"] = current;
+  {
+    DataLock lock;  // fetchTask writes it
+    doc["button"] = buttonLog;
+    if (slides::screen() >= 0) doc["slides"] = slides::status();
+  }
+  if (srv().hasArg("files") && image::mount()) {  // /api/status?files: what fills the storage
+    DataLock lock;
+    doc["storage"] = String(LittleFS.usedBytes() / 1024) + " of " + String(LittleFS.totalBytes() / 1024) + " KB used";
+    JsonArray files = doc["files"].to<JsonArray>();
+    std::function<void(const String&, int)> walk = [&](const String& dir, int depth) {
+      File d = LittleFS.open(dir);
+      if (!d || !d.isDirectory()) return;
+      for (File f = d.openNextFile(); f && files.size() < 200; f = d.openNextFile()) {
+        String p = String(f.path());
+        if (f.isDirectory()) {
+          files.add(p + "/");
+          if (depth < 3) walk(p, depth + 1);
+        } else {
+          files.add(p + " " + String(f.size()));
+        }
+      }
+    };
+    walk("/", 0);
+  }
   // Firmware size and room for the next WiFi update (one OTA slot).
   doc["sketch"] = sketchBytes;
   doc["otaFree"] = otaSlotBytes;
